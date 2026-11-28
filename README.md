@@ -41,6 +41,7 @@ The built-in default host `your-datev-server:58452` is a placeholder; set the re
 - `curl.exe`/`whoami.exe` are invoked by absolute System32 path.
 - Write-back is guarded: any non-ok verdict writes nothing. DokAb keeps no revision, so an accepted
   write-back is a permanent overwrite (callers should back up first, as `DatevService` does).
+- Verdict `backup_failed` (additive): nothing is written to DATEV when the local backup could not be written.
 - Vendor OpenAPI specs are vendor IP and are deliberately not part of this repository.
 
 ## Trademark notice

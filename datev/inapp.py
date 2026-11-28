@@ -338,7 +338,10 @@ class DatevService:
         and only on verdict ``ok`` performs upload + ``PUT structure-item`` (after backing up
         the just-fetched server bytes locally — the only undo on revision-less DokAb).
         If a requested backup cannot be written the verdict is ``backup_failed`` and NOTHING is
-        written to DATEV. Returns ``{ok, verdict, ...}``; any non-ok verdict means: do a filesystem save instead."""
+        written to DATEV. ``backup_dir=None``/``''`` means no backup is requested (the overwrite still
+        happens; the in-app host always passes a directory). An existing backup of the same document is
+        replaced by the next successful write-back.
+        Returns ``{ok, verdict, ...}``; any non-ok verdict means: do a filesystem save instead."""
         doc_guid = provenance.get("doc_guid")
         file_id = provenance.get("file_id")
         sid = provenance.get("structure_item_id")
