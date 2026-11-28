@@ -19,7 +19,7 @@ import datev
 from datev import config, transport
 from datev.client import DatevConnectClient, _ascii_id
 from datev.inapp import DatevService
-from datev.transport import build_curl_args, make_curl_sso_transport
+from datev.transport import build_curl_args, make_curl_sso_transport, parse_write_out
 from datev.types import (DatevAuthError, DatevConfig, DatevError, DatevLicenseError,
                          DatevMaybeCreated, DatevUnparseableResponse, HttpResponse)
 
@@ -149,7 +149,9 @@ def test_a_503_on_post_is_sent_exactly_once(tmp_path):
                         tmp_path)
     finally:
         srv.shutdown()
-    assert r.stdout == "503" and len(hits) == 1
+    status, appconnect, uploaded = parse_write_out(r.stdout)      # real curl's -w text
+    assert status == 503 and len(hits) == 1
+    assert appconnect > 0 and uploaded > 0
 
 
 def test_a_503_on_get_is_still_retried(tmp_path):
@@ -168,7 +170,7 @@ def test_a_503_on_get_is_still_retried(tmp_path):
     try:
         def once(method, url, headers, body=None):      # real curl, one attempt, no curl retry
             r = _plain_curl(method, url, tmp_path)
-            return HttpResponse(int(r.stdout), {}, b"")
+            return HttpResponse(parse_write_out(r.stdout)[0], {}, b"")
         r = transport.with_get_retry(once, sleep=lambda s: None)(
             "GET", f"https://127.0.0.1:{srv.server_port}/x", {})
     finally:

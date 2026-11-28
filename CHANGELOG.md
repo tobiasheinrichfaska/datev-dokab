@@ -1,0 +1,46 @@
+# Changelog
+
+## 0.2.0 (unreleased; hardening audit, PR #1 and PR #2)
+
+The `pyproject.toml` version is bumped together with the release tag.
+
+### Added
+- Verdict `backup_failed` (`DatevService.writeback`): the local backup could not be written, so the
+  server file is NOT overwritten.
+- Verdict `maybe_written` (`ok: False`): the `PUT` failed with no status or a 5xx, DATEV may already
+  hold the edit; never retried automatically; the result carries `backup_path` and `new_file_id`.
+- Exceptions `DatevMaybeCreated` (a `POST /documents` whose outcome is unknown; `file_document`
+  returns `maybe_created: True`), `DatevNotSent` (the request never left: refused connect, DNS, TLS
+  handshake, connect-phase timeout, `curl.exe` missing, temp-file error; status always `None`) and
+  `DatevUnparseableResponse` (answered, body unreadable; drives the created-unlinked result).
+- `file_document` result keys `created` + `linked: False` (created but unlinked: the document exists,
+  never file again) and `maybe_created`.
+- `datev.config.validate_base_url`: the single `base_url` policy (https only, no credentials, no
+  control / format / space characters, no `%`, backslash or `;`, valid hostname labels and port;
+  one trailing dot of a fully-qualified name is accepted). Used by the config file and the settings
+  override; `dms_base_url` falls back to the default for an invalid value.
+- `with_get_retry`: GET/HEAD are retried ONCE after 2 s on 408/429/500/502/503/504 or a transport
+  error; other methods are sent exactly once. Replaces curl `--retry`.
+- `transport.WRITE_OUT` / `parse_write_out`: curl writes `%{http_code} %{time_appconnect}
+  %{size_upload}`.
+- Python 3.12-3.14 CI matrix (Linux and Windows), project metadata, security notes in the README.
+
+### Changed
+- `requires-python` is `>=3.12`.
+- A curl timeout (exit 28) before the TLS handshake completed is `DatevNotSent` (was a maybe-sent
+  error, which blocked a retry although nothing was sent).
+- A GET/HEAD whose curl exit code is non-zero despite a status (truncated body) raises `DatevError`
+  and is retried once, instead of returning a truncated body.
+- Document and file ids are validated strictly: GUIDs for documents (body or `Location`), integers in
+  1..2**63-1 for file ids, validated before the upload so a bad id leaves no orphan file.
+- 3xx answers and truthy `error` / `error_description` envelopes are errors (also on 2xx);
+  `"error": null` is not; a valid `id` wins. Responses with a BOM or deep JSON are handled.
+- Config: an empty `datev.config.json` is `{}`, a BOM is tolerated, an unusable file fails loudly, a
+  settings override beats a broken file.
+- `inapp`: type guards for the checkout user / SID, `my_dms_id` only when SID-matched; a created but
+  unlinked filing is reported as non-retryable (`ok: False`).
+
+### Fixed
+- Transport: `mkstemp` fds are closed, temp files are always removed (also on Windows), urllib header
+  keys are lower-case, urllib never follows redirects, a hung curl is killed without draining pipes.
+- A trailing-dot FQDN (`https://srv.corp.local.`) is accepted again by the base URL policy.

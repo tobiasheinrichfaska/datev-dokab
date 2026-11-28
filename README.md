@@ -56,7 +56,13 @@ The built-in default host `your-datev-server:58452` is a placeholder; set the re
   (connect refused, DNS, TLS handshake, `curl.exe` missing, temp-file error) - safe to retry, and
   `create_document` re-raises it as a plain error. A failure after the request left (timeout, reset,
   5xx) on `POST /documents` is `DatevMaybeCreated`. A `GET`/`HEAD` whose curl exit code is non-zero
-  despite an HTTP status (truncated body) raises `DatevError` and is retried once.
+  despite an HTTP status (truncated body) raises `DatevError` and is retried once. A curl timeout
+  (exit 28) that happened before the TLS handshake completed (connect phase; `-w` reports
+  `time_appconnect` 0 and nothing uploaded) is also `DatevNotSent`; a timeout after the connect stays
+  a maybe-sent `DatevError`.
+- `DatevUnparseableResponse` (a `DatevError`, exported in `__all__`) means the server answered but the
+  body could not be read (truncated or not JSON). `create_document` maps it to a created-but-unlinked
+  filing, see the result keys below.
 - `DatevService.writeback` verdict `maybe_written` (`ok: False`, German text "DATEV hat die Änderung
   möglicherweise erhalten – in DATEV prüfen"): the `PUT` failed with no status or a 5xx, so DATEV may
   already hold the edit. It is **never retried automatically** (DokAbRev/DMS would keep a second
@@ -80,6 +86,11 @@ e.g. as `belegtool_diag.log`, bounded in size). The checkout-ownership lines int
 **Windows user name, computer name and SID, the DATEV user names/ids and the checkout computer** - they are
 the evidence needed to diagnose checkout ownership on terminal servers. Treat that log as personal data and
 do not share it unredacted.
+
+`file_document` results: success is `ok: True` with `provenance`; the "created, unlinked" state (there is no
+`created_unlinked` key) is `ok: False, created: True, linked: False` plus `file_id`; an unknown outcome is
+`ok: False, maybe_created: True` plus `file_id`. `created` / `linked` therefore only ever appear together,
+and only for a known creation.
 
 A created-but-unlinked filing (`file_document` returns `ok: False, created: True, linked: False` with a
 `file_id`) means the document EXISTS in DATEV: callers must not file it again. `created` stays reserved

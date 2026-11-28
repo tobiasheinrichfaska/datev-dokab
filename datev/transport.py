@@ -8,6 +8,7 @@
     the standalone probe.
 Both tolerate DATEVconnect's self-signed localhost cert when asked. HTTP is injected, so
 the client stays testable; the curl ARG construction is a pure, tested helper."""
+import math
 import os
 import ssl
 import subprocess
@@ -79,13 +80,41 @@ def system32_exe(name: str) -> str:
     return os.path.join(root, "System32", name)
 
 
+# curl ``-w`` write-out: HTTP status, seconds until the TLS handshake finished (0 = it never did,
+# so no request byte can have left; https only, ``--proto =https``) and the request bytes sent.
+# curl prints the numbers C-locale ("0.000000") and still prints them when the transfer failed
+# ("000 0.000000 0"). time_appconnect needs curl >= 7.19 (Windows' in-box curl is 7.55+).
+WRITE_OUT = "%{http_code} %{time_appconnect} %{size_upload}"
+
+
+def _num(token):
+    """A finite, non-negative number from a write-out token, else None (never guess)."""
+    try:
+        v = float(token)
+    except ValueError:
+        return None
+    return v if math.isfinite(v) and v >= 0 else None
+
+
+def parse_write_out(text):
+    """Pure: ``(status, time_appconnect, size_upload)`` from the ``-w`` text. ``status`` is 0 unless
+    the first token is exactly three digits (empty / partial / garbage output => 0); a missing or
+    unparseable number is ``None`` (callers must then stay conservative: "maybe sent")."""
+    tokens = text.split()
+    first = tokens[0] if tokens else ""
+    status = int(first) if len(first) == 3 and first.isdigit() else 0
+    appconnect = _num(tokens[1]) if len(tokens) > 1 else None
+    size_upload = _num(tokens[2]) if len(tokens) > 2 else None
+    return status, appconnect, size_upload
+
+
 def build_curl_args(method, url, headers, allow_self_signed, out_path, body_path=None,
                     header_path=None, curl=None):
     """Pure: the curl command line for one SSO request.
     ``--negotiate -u :`` authenticates as the current Windows user; ``--http1.1`` avoids the
     HTTP/2 framing errors that show up as ``http_code 000`` on large bodies (the big documents
     list); bounded timeouts (the single GET retry is ``with_get_retry``); ``--compressed`` shrinks
-    big JSON. Status → stdout (``-w``), body → ``out_path`` (``-o``, binary-safe so a fetched PDF
+    big JSON. Status + timings → stdout (``-w``, see ``WRITE_OUT``), body → ``out_path`` (``-o``, binary-safe so a fetched PDF
     survives). A request body is passed as a **file** (``--data-binary @<path>``), NOT stdin:
     Negotiate sends an unauthenticated probe first and must **replay** the body on the
     authenticated retry — a streamed stdin body can't be rewound, so a POST/PUT would stall.
@@ -96,7 +125,7 @@ def build_curl_args(method, url, headers, allow_self_signed, out_path, body_path
     args = [curl, "-sS", "--proto", "=https", "--proto-redir", "=https",
             "--http1.1", "--negotiate", "-u", ":",
             "--connect-timeout", "15", "--max-time", "30",
-            "--compressed", "-X", method, "-w", "%{http_code}", "-o", out_path]
+            "--compressed", "-X", method, "-w", WRITE_OUT, "-o", out_path]
     # No curl --retry: its HTTP-5xx rules differ per curl version (a 503 on GET was not retried by
     # the CI runners' curl) and it would re-POST a request that may already be committed
     # (duplicate DATEV documents). The one retry of idempotent reads is ``with_get_retry``.
@@ -118,8 +147,16 @@ def build_curl_args(method, url, headers, allow_self_signed, out_path, body_path
 
 # curl exit codes that mean the request never (fully) left: unsupported protocol / init / bad URL /
 # could not resolve proxy|host / could not connect / TLS handshake / cert + SSL setup problems /
-# bad local cert / auth setup. 28 (timeout), 52, 55, 56, 18 and any other code stay "maybe sent".
+# bad local cert / auth setup. 28 (timeout), 52, 55, 56, 18 and any other code stay "maybe sent" —
+# except a 28 whose TLS handshake never completed (``time_appconnect`` 0, nothing uploaded): see
+# ``_never_sent``.
 CURL_NOT_SENT = frozenset({1, 2, 3, 5, 6, 7, 35, 51, 53, 54, 58, 59, 60, 64, 66, 77, 80, 82, 83, 90, 91})
+
+def _never_sent(rc, appconnect, size_upload):
+    """curl timed out (28) before the TLS handshake completed and uploaded nothing: connect-phase
+    timeout, the request cannot have reached the server. Unknown timings => False (maybe sent)."""
+    return rc == 28 and appconnect == 0 and size_upload == 0
+
 
 _TRANSIENT = frozenset({408, 429, 500, 502, 503, 504})
 
@@ -200,8 +237,8 @@ def make_curl_sso_transport(allow_self_signed=False, timeout=40, curl=None):
                     raise
             rc = proc.returncode
             with open(paths["status"], "rb") as f:
-                status_text = f.read().decode("ascii", "ignore").strip()[-3:]
-            status = int(status_text) if status_text.isdigit() else 0
+                status, appconnect, size_upload = parse_write_out(
+                    f.read().decode("ascii", "ignore"))
             with open(paths["out"], "rb") as f:
                 data = f.read()
             with open(paths["hdr"], "r", encoding="utf-8", errors="replace") as f:
@@ -210,7 +247,7 @@ def make_curl_sso_transport(allow_self_signed=False, timeout=40, curl=None):
                 with open(paths["err"], "rb") as f:
                     err = f.read().decode("utf-8", "replace").strip()
                 msg = f"SSO/curl fehlgeschlagen: {err or 'kein Statuscode (curl.exe vorhanden?)'}"
-                if rc in CURL_NOT_SENT:
+                if rc in CURL_NOT_SENT or _never_sent(rc, appconnect, size_upload):
                     raise DatevNotSent(msg)    # never left: safe to retry / not "maybe created"
                 raise DatevError(msg)
             if rc not in (0, None) and method.upper() in ("GET", "HEAD"):

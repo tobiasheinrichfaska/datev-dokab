@@ -119,6 +119,8 @@ def validate_base_url(raw):
     if p.scheme != "https" or not host or "@" in p.netloc:
         raise DatevError(f"Ungültige DATEV-Adresse {raw[:60]!r}: nur https ohne Zugangsdaten erlaubt.")
     if not p.netloc.rsplit("@", 1)[-1].startswith("["):     # IPv6 literal: urlparse validated it
+        if host.endswith("."):                   # a fully-qualified name: ONE trailing dot is fine
+            host = host[:-1]
         for label in host.split("."):
             if (not label or label.startswith("-")
                     or not all(c.isalnum() or c in "-_" for c in label)):
