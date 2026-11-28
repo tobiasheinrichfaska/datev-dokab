@@ -22,6 +22,22 @@ def _text(b):
     return b or ""
 
 
+_ASCII_INT = re.compile(r"[0-9]{1,18}")
+
+
+def _ascii_id(value, what):
+    """A DATEV numeric id as int: an int (never bool/float) or a pure-ASCII digit string of at
+    most 18 digits. Anything else (bool, float, fullwidth/superscript digits, whitespace, a
+    trailing newline, 5000 digits, containers) raises DatevError instead of being coerced."""
+    if isinstance(value, bool):
+        pass
+    elif isinstance(value, int):
+        return value
+    elif isinstance(value, str) and _ASCII_INT.fullmatch(value):
+        return int(value)
+    raise DatevError(f"Ungültige {what} vom/zum DATEV-Server: {str(value)[:40]!r}")
+
+
 def _error_from_body(text, status, name):
     desc = text
     try:
@@ -71,13 +87,15 @@ class DatevConnectClient:
     def _check_envelope(self, res, name):
         """A license/error envelope can arrive WITH a 2xx status. For calls whose success body is
         empty (204) or opaque, reject a JSON object carrying ``error``/``error_description``."""
-        text = _text(res.body).strip()
+        text = _text(res.body).lstrip("\ufeff").strip()    # tolerate a UTF-8 BOM
         if text.startswith("{"):
             try:
                 parsed = json.loads(text)
-            except ValueError:
+            except (ValueError, RecursionError):
                 return res
-            if isinstance(parsed, dict) and ("error_description" in parsed or "error" in parsed):
+            # ``"error": null`` is a field that is present but empty, not an error
+            if isinstance(parsed, dict) and (parsed.get("error") is not None
+                                             or parsed.get("error_description") is not None):
                 raise _error_from_body(text, res.status, name)
         return res
 
@@ -97,7 +115,7 @@ class DatevConnectClient:
     def _as_json(self, res, name):
         try:
             parsed = json.loads(_text(res.body) or "null")
-        except ValueError:
+        except (ValueError, RecursionError):
             raise DatevError(f"Ungültiges JSON von {name}", res.status, _text(res.body))
         # DATEVconnect can return a license/error envelope WITH a 2xx status.
         if isinstance(parsed, dict) and ("error_description" in parsed or "error" in parsed):
@@ -181,9 +199,7 @@ class DatevConnectClient:
                              _text(res.body))
         # DATEV returns the id as a STRING, but DocumentCreate.structure_items[].document_file_id
         # is typed integer — sending the string leaves the file unbound (structure-less doc).
-        if isinstance(file_id, str) and re.fullmatch(r"-?[0-9]+", file_id.strip()):
-            file_id = int(file_id)
-        return file_id
+        return _ascii_id(file_id, "document_file_id")
 
     # --- exchange / delete (round 2b) ---------------------------------------------------
     def update_structure_item(self, doc_id, structure_item_id, document_file_id,
@@ -191,12 +207,13 @@ class DatevConnectClient:
         """PUT /documents/{id}/structure-items/{sid} — swap the file of a structure item to a
         newly uploaded ``document_file_id`` (in-place file replacement). DokAb overwrites;
         DMS keeps a revision. Returns the HTTP status + raw body."""
-        payload = {"id": int(structure_item_id), "document_file_id": int(document_file_id)}
+        sid = _ascii_id(structure_item_id, "structure_item_id")
+        payload = {"id": sid, "document_file_id": _ascii_id(document_file_id, "document_file_id")}
         if revision_comment:
             payload["revision_comment"] = revision_comment
         body = json.dumps(payload).encode("utf-8")
         res = self._send("structure_item_update",
-                         params={"id": doc_id, "sid": structure_item_id},
+                         params={"id": doc_id, "sid": sid},
                          body=body, content_type="application/json")
         self._check_envelope(res, "structure_item_update")
         return {"http_status": res.status, "raw_body": _text(res.body)}
@@ -219,7 +236,7 @@ class DatevConnectClient:
         if text:
             try:
                 parsed = json.loads(text)
-            except ValueError:
+            except (ValueError, RecursionError):
                 raise DatevUnparseableResponse("Ungültiges JSON von documents_create", res.status, text)
             if isinstance(parsed, dict) and ("error_description" in parsed or "error" in parsed):
                 raise _error_from_body(text, res.status, "documents_create")
@@ -231,7 +248,9 @@ class DatevConnectClient:
         result = {"http_status": res.status}
         if loc:
             result["location"] = loc
-            result["id"] = loc.rstrip("/").split("/")[-1]
+            last = loc.split("#", 1)[0].split("?", 1)[0].rstrip("/").split("/")[-1]
+            if last:                       # a query/fragment is not part of the id
+                result["id"] = last
         elif parsed is not None:
             result["body"] = parsed
         return result

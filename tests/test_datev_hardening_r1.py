@@ -73,10 +73,10 @@ def test_non_ascii_digits_do_not_crash_checkout_parsing():
     assert parse_checkout_path(f"C:\\x\\{GUID}\\12.pdf") == {"doc_guid": GUID, "file_id": 12}
 
 
-def test_upload_with_non_ascii_digit_id_raises_datev_error_or_returns_it():
+def test_upload_with_non_ascii_digit_id_raises_datev_error():
     c = _client(200, json.dumps({"id": "\u00b2"}).encode())
-    r = c.upload_document_file(b"%PDF")
-    assert r == "\u00b2"          # not int()-coerced (and no ValueError)
+    with pytest.raises(DatevError):      # r2 R2-5: rejected, no longer passed through
+        c.upload_document_file(b"%PDF")
     assert _client(200, b'{"id": "42"}').upload_document_file(b"x") == 42
 
 

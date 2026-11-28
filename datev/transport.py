@@ -152,6 +152,10 @@ def make_curl_sso_transport(allow_self_signed=False, timeout=40, curl=None):
                     proc.wait()
                     raise DatevError(f"Zeitüberschreitung nach {timeout}s — {method} {url} "
                                      f"ohne Antwort (curl beendet).")
+                except BaseException:      # KeyboardInterrupt/SystemExit/thread abort: no orphan curl
+                    proc.kill()
+                    proc.wait()
+                    raise
             with open(paths["status"], "rb") as f:
                 status_text = f.read().decode("ascii", "ignore").strip()[-3:]
             status = int(status_text) if status_text.isdigit() else 0
