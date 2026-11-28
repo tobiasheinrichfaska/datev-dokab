@@ -83,8 +83,8 @@ def test_upload_with_non_ascii_digit_id_raises_datev_error():
 # --- D-6 ---------------------------------------------------------------------
 def test_file_document_without_created_id_is_not_ok():
     client = FakeClient(created_id=None)
-    client.users = [{"id": "u1", "active": True}]
-    res = DatevService(client).file_document(b"%PDF", client_guid="c", description="d")
+    client.users = [{"id": "0b0b0b0b-0000-4000-8000-000000000001", "active": True}]
+    res = DatevService(client).file_document(b"%PDF", client_guid="0c0c0c0c-0000-4000-8000-00000000000c", description="d")
     assert res["ok"] is False
     assert res.get("created") is True
     assert res["error"]

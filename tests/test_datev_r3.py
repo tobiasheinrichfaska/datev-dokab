@@ -221,13 +221,13 @@ def _svc_with(create_exc):
         def create_document(self, payload):
             raise create_exc
     c = C(new_file_id=4711)
-    c.users = [{"id": "u1", "active": True}]
+    c.users = [{"id": "0b0b0b0b-0000-4000-8000-000000000001", "active": True}]
     return DatevService(c)
 
 
 def test_file_document_reports_maybe_created_with_a_new_key():
     res = _svc_with(DatevMaybeCreated("503", 503)).file_document(
-        b"%PDF", client_guid="c", description="Rechnung 1")
+        b"%PDF", client_guid="0c0c0c0c-0000-4000-8000-00000000000c", description="Rechnung 1")
     assert res["ok"] is False and res["maybe_created"] is True
     assert res["file_id"] == 4711
     assert "möglicherweise angelegt – in DATEV prüfen" in res["error"]
@@ -237,7 +237,7 @@ def test_file_document_reports_maybe_created_with_a_new_key():
 
 def test_file_document_plain_errors_still_raise():
     with pytest.raises(DatevError) as ei:
-        _svc_with(DatevError("bad", 400)).file_document(b"%PDF", client_guid="c", description="d")
+        _svc_with(DatevError("bad", 400)).file_document(b"%PDF", client_guid="0c0c0c0c-0000-4000-8000-00000000000c", description="d")
     assert not isinstance(ei.value, DatevMaybeCreated)
 
 
@@ -247,12 +247,12 @@ def test_post_documents_through_the_real_client_hits_the_transport_once():
     def tr(m, u, h, b=None):
         calls.append((m, u))
         if u.endswith("/users"):
-            return HttpResponse(200, {}, json.dumps([{"id": "u1", "active": True}]).encode())
+            return HttpResponse(200, {}, json.dumps([{"id": "0b0b0b0b-0000-4000-8000-000000000001", "active": True}]).encode())
         if u.endswith("/document-files"):
             return HttpResponse(201, {}, b'{"id":"77"}')
         return HttpResponse(503, {}, b"busy")
     res = DatevService(DatevConnectClient(CFG, tr)).file_document(
-        b"%PDF", client_guid="c", description="d")
+        b"%PDF", client_guid="0c0c0c0c-0000-4000-8000-00000000000c", description="d")
     assert res["maybe_created"] is True and res["file_id"] == 77
     assert [c for c in calls if c[1].endswith("/documents")] == [("POST", CFG.base_url + "/documents")]
 
@@ -322,12 +322,12 @@ def test_body_id_non_guid_falls_back_to_a_valid_location():
 def test_file_document_with_non_guid_response_is_created_unlinked():
     def tr(m, u, h, b=None):
         if u.endswith("/users"):
-            return HttpResponse(200, {}, json.dumps([{"id": "u1", "active": True}]).encode())
+            return HttpResponse(200, {}, json.dumps([{"id": "0b0b0b0b-0000-4000-8000-000000000001", "active": True}]).encode())
         if u.endswith("/document-files"):
             return HttpResponse(201, {}, b'{"id":"77"}')
         return HttpResponse(201, {"location": "https://h/v2/documents/"}, b"")
     res = DatevService(DatevConnectClient(CFG, tr)).file_document(
-        b"%PDF", client_guid="c", description="d")
+        b"%PDF", client_guid="0c0c0c0c-0000-4000-8000-00000000000c", description="d")
     assert res["ok"] is False and res["created"] is True and res["linked"] is False
 
 
@@ -528,8 +528,8 @@ def test_unparseable_2xx_bounds_are_created_unlinked(status):
         def create_document(self, payload):
             raise DatevUnparseableResponse("x", status, "<html>")
     c = C()
-    c.users = [{"id": "u1", "active": True}]
-    res = DatevService(c).file_document(b"%PDF", client_guid="c", description="d")
+    c.users = [{"id": "0b0b0b0b-0000-4000-8000-000000000001", "active": True}]
+    res = DatevService(c).file_document(b"%PDF", client_guid="0c0c0c0c-0000-4000-8000-00000000000c", description="d")
     assert res["created"] is True and res["http_status"] == status
 
 
@@ -539,9 +539,9 @@ def test_unparseable_outside_2xx_or_without_status_raises(status):
         def create_document(self, payload):
             raise DatevUnparseableResponse("x", status, "<html>")
     c = C()
-    c.users = [{"id": "u1", "active": True}]
+    c.users = [{"id": "0b0b0b0b-0000-4000-8000-000000000001", "active": True}]
     with pytest.raises(DatevUnparseableResponse):
-        DatevService(c).file_document(b"%PDF", client_guid="c", description="d")
+        DatevService(c).file_document(b"%PDF", client_guid="0c0c0c0c-0000-4000-8000-00000000000c", description="d")
 
 
 def test_a_300_is_a_redirect_error_and_299_is_success():

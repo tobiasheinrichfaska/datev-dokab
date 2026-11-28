@@ -118,6 +118,12 @@ def validate_base_url(raw):
         raise DatevError(f"Ungültige DATEV-Adresse {raw[:60]!r}: {e}") from e
     if p.scheme != "https" or not host or "@" in p.netloc:
         raise DatevError(f"Ungültige DATEV-Adresse {raw[:60]!r}: nur https ohne Zugangsdaten erlaubt.")
+    hostport = p.netloc
+    tail = hostport[hostport.find("]") + 1:] if hostport.startswith("[") else hostport
+    if ":" in tail:
+        # a port is present ("h:" / "h:0"): it must be a real one, 1..65535
+        if p.port is None or not 1 <= p.port <= 65535:
+            raise DatevError(f"Ungültige DATEV-Adresse {raw[:60]!r}: ungültiger Port.")
     if not p.netloc.rsplit("@", 1)[-1].startswith("["):     # IPv6 literal: urlparse validated it
         if host.endswith("."):                   # a fully-qualified name: ONE trailing dot is fine
             host = host[:-1]

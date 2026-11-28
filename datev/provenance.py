@@ -13,6 +13,9 @@ import os
 import re
 from collections import Counter
 
+_FILE_ID_RE = re.compile(r"[0-9]{1,19}")
+_MAX_ID = 2**63 - 1      # DATEV ids are positive int64
+
 _GUID_RE = re.compile(
     r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
@@ -40,7 +43,7 @@ def parse_checkout_path(path):
         if gi < 0 or not _GUID_RE.fullmatch(parts[gi]):
             continue
         stem = os.path.splitext(parts[gi + 1])[0]
-        if stem.isascii() and stem.isdigit():
+        if _FILE_ID_RE.fullmatch(stem) and 1 <= int(stem) <= _MAX_ID:
             return {"doc_guid": parts[gi], "file_id": int(stem)}
     return {}
 

@@ -100,12 +100,12 @@ def test_pick_connection_user_none_when_empty():
 
 
 def test_build_create_payload_has_mandatory_set_and_no_state():
-    p = build_create_payload(file_id="9085410", client_guid="c-guid",
-                             description="Rechnung", user_guid="u-guid",
+    p = build_create_payload(file_id="9085410", client_guid="0c0c0c0c-0000-4000-8000-00000000000c",
+                             description="Rechnung", user_guid="0b0b0b0b-0000-4000-8000-0000000000ee",
                              folder_id=177, register_id=461, created="2026-06-27T18:00:00")
     assert p["class"] == {"id": 1}
-    assert p["correspondence_partner_guid"] == "c-guid"
-    assert p["user"] == {"id": "u-guid"}
+    assert p["correspondence_partner_guid"] == "0c0c0c0c-0000-4000-8000-00000000000c"
+    assert p["user"] == {"id": "0b0b0b0b-0000-4000-8000-0000000000ee"}
     assert "state" not in p                                  # class 1 → no state
     si = p["structure_items"][0]
     assert si["document_file_id"] == 9085410 and isinstance(si["document_file_id"], int)
@@ -115,7 +115,7 @@ def test_build_create_payload_has_mandatory_set_and_no_state():
 
 
 def test_build_create_payload_omits_optional_placement():
-    p = build_create_payload(file_id=1, client_guid="c", description="d", user_guid="u")
+    p = build_create_payload(file_id=1, client_guid="0c0c0c0c-0000-4000-8000-00000000000c", description="d", user_guid="0b0b0b0b-0000-4000-8000-0000000000ee")
     assert "folder" not in p and "register" not in p
     assert "year" not in p and "month" not in p and "receipt_date" not in p
 
@@ -123,7 +123,7 @@ def test_build_create_payload_omits_optional_placement():
 def test_build_create_payload_sets_veranlagung_year_and_month_and_receipt_date():
     # the DATEV DMS Document properties: year (int32) + month (int16) = Veranlagungszeitraum/-monat;
     # receipt_date = the document's own date (Belegdatum). All optional, ints for the period.
-    p = build_create_payload(file_id=1, client_guid="c", description="d", user_guid="u",
+    p = build_create_payload(file_id=1, client_guid="0c0c0c0c-0000-4000-8000-00000000000c", description="d", user_guid="0b0b0b0b-0000-4000-8000-0000000000ee",
                              receipt_date="2025-03-14T00:00:00", fiscal_year="2025", fiscal_month="3")
     assert p["year"] == 2025 and isinstance(p["year"], int)
     assert p["month"] == 3 and isinstance(p["month"], int)
@@ -133,9 +133,9 @@ def test_build_create_payload_sets_veranlagung_year_and_month_and_receipt_date()
 
 
 def test_build_create_payload_year_without_month_is_valid_month_alone_dropped():
-    p1 = build_create_payload(file_id=1, client_guid="c", description="d", user_guid="u", fiscal_year=2024)
+    p1 = build_create_payload(file_id=1, client_guid="0c0c0c0c-0000-4000-8000-00000000000c", description="d", user_guid="0b0b0b0b-0000-4000-8000-0000000000ee", fiscal_year=2024)
     assert p1["year"] == 2024 and "month" not in p1
-    p2 = build_create_payload(file_id=1, client_guid="c", description="d", user_guid="u", fiscal_month=6)
+    p2 = build_create_payload(file_id=1, client_guid="0c0c0c0c-0000-4000-8000-00000000000c", description="d", user_guid="0b0b0b0b-0000-4000-8000-0000000000ee", fiscal_month=6)
     assert "month" not in p2 and "year" not in p2          # a month with no year is meaningless
 
 
@@ -165,8 +165,8 @@ def test_service_list_placements_empty_on_shape_surprise():
 def test_file_document_passes_veranlagung_and_receipt_date_to_create(monkeypatch):
     fc = FakeClient()
     svc = DatevService(fc, my_sid="s")
-    monkeypatch.setattr("datev.inapp.pick_connection_user", lambda users, sid: {"id": "u-guid"})
-    svc.file_document(b"%PDF", client_guid="c", description="Rechnung",
+    monkeypatch.setattr("datev.inapp.pick_connection_user", lambda users, sid: {"id": "0b0b0b0b-0000-4000-8000-0000000000ee"})
+    svc.file_document(b"%PDF", client_guid="0c0c0c0c-0000-4000-8000-00000000000c", description="Rechnung",
                       document_date="2025-03-14T00:00:00", fiscal_year=2025, fiscal_month=3)
     payload = fc.creates[0]
     assert payload["year"] == 2025 and payload["month"] == 3
@@ -520,15 +520,15 @@ def test_file_document_uploads_then_creates_and_returns_provenance():
     client = FakeClient(new_file_id=5555, created_id="created-guid",
                         structure_items=[{"id": 777, "document_file_id": 5555}])
     svc = DatevService(client, my_sid="S-1-5-21-2")
-    svc._client.users = [{"id": "u2", "active": True,
+    svc._client.users = [{"id": "0b0b0b0b-0000-4000-8000-000000000002", "active": True,
                           "linked_windows_identity": {"value": "S-1-5-21-2"}}]
-    res = svc.file_document(b"%PDF export", client_guid="client-guid",
+    res = svc.file_document(b"%PDF export", client_guid="0c0c0c0c-0000-4000-8000-00000000000c",
                             description="Gesamtexport", folder_id=177)
     assert res["ok"]
     assert client.uploaded == [b"%PDF export"]
     payload = client.creates[0]
-    assert payload["correspondence_partner_guid"] == "client-guid"
-    assert payload["user"] == {"id": "u2"}
+    assert payload["correspondence_partner_guid"] == "0c0c0c0c-0000-4000-8000-00000000000c"
+    assert payload["user"] == {"id": "0b0b0b0b-0000-4000-8000-000000000002"}
     assert res["provenance"]["doc_guid"] == "created-guid"
     assert res["provenance"]["file_id"] == 5555
     assert res["provenance"]["structure_item_id"] == 777
@@ -537,14 +537,14 @@ def test_file_document_uploads_then_creates_and_returns_provenance():
 def test_file_document_each_split_part_is_its_own_document():
     # "pdf split export also": filing N part PDFs files N documents under the same client.
     client = FakeClient()
-    client.users = [{"id": "u1", "active": True}]
+    client.users = [{"id": "0b0b0b0b-0000-4000-8000-000000000001", "active": True}]
     svc = DatevService(client)
     parts = [b"%PDF part1", b"%PDF part2", b"%PDF part3"]
     for i, p in enumerate(parts, 1):
-        svc.file_document(p, client_guid="c", description=f"Teil {i}")
+        svc.file_document(p, client_guid="0c0c0c0c-0000-4000-8000-00000000000c", description=f"Teil {i}")
     assert client.uploaded == parts            # every part uploaded
     assert len(client.creates) == 3            # one create per part
-    assert all(c["correspondence_partner_guid"] == "c" for c in client.creates)
+    assert all(c["correspondence_partner_guid"] == "0c0c0c0c-0000-4000-8000-00000000000c" for c in client.creates)
 
 
 def test_file_document_explicit_user_guid_skips_scim_lookup():
@@ -558,9 +558,9 @@ def test_file_document_explicit_user_guid_skips_scim_lookup():
         return orig()
 
     client.list_users = lu
-    res = DatevService(client).file_document(b"x", client_guid="c", description="d",
-                                             user_guid="u-explicit")
-    assert res["ok"] and client.creates[0]["user"] == {"id": "u-explicit"}
+    res = DatevService(client).file_document(b"x", client_guid="0c0c0c0c-0000-4000-8000-00000000000c", description="d",
+                                             user_guid="0b0b0b0b-0000-4000-8000-0000000000ee")
+    assert res["ok"] and client.creates[0]["user"] == {"id": "0b0b0b0b-0000-4000-8000-0000000000ee"}
     assert seen["users"] == 0                        # explicit user → no SCIM list query
 
 
@@ -575,7 +575,7 @@ def test_connect_with_injected_client_get_info_failure_sets_feature_none():
 
 def test_file_document_no_user_errors():
     svc = DatevService(FakeClient(users=[]))
-    res = svc.file_document(b"x", client_guid="c", description="d")
+    res = svc.file_document(b"x", client_guid="0c0c0c0c-0000-4000-8000-00000000000c", description="d")
     assert not res["ok"] and "Benutzer" in res["error"]
 
 

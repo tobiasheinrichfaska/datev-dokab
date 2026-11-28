@@ -162,14 +162,16 @@ def test_is_loopback_ipv6(url, expected):
 
 # --- #99/#100/#101/#103 payload -----------------------------------------------------------------------------------
 def _payload(**kw):
-    base = dict(file_id=5, client_guid="c", description="d", user_guid="u", created="2026-01-01T00:00:00")
+    base = dict(file_id=5, client_guid="0c0c0c0c-0000-4000-8000-00000000000c", description="d", user_guid="0b0b0b0b-0000-4000-8000-0000000000ee", created="2026-01-01T00:00:00")
     base.update(kw)
     return build_create_payload(**base)
 
 
 def test_payload_optional_fields_zero_and_empty():
-    p = _payload(folder_id=0, register_id=0)
-    assert p["folder"] == {"id": 0} and p["register"] == {"id": 0}       # 0 is a value, not "absent"
+    p = _payload(folder_id=1, register_id=1)
+    assert p["folder"] == {"id": 1} and p["register"] == {"id": 1}
+    with pytest.raises(DatevError):                                     # 0 is no DATEV id (1..2**63-1)
+        _payload(folder_id=0)
     p = _payload(receipt_date="", fiscal_year="", fiscal_month=3)
     assert "receipt_date" not in p and "year" not in p and "month" not in p
     p = _payload(fiscal_year=2024, fiscal_month="")

@@ -32,7 +32,9 @@ def build_url(base_url, path_template, params=None, query=None):
     base = base_url.rstrip("/")
     path = path_template
     for key, value in (params or {}).items():
-        text = str(value)
+        text = "" if value is None else str(value)
+        if not text.strip():       # an empty id turns /documents/{id} into the COLLECTION url
+            raise ValueError(f"invalid path param {key!r}: {text!r}")
         if text in (".", ".."):    # a dot segment is normalised away by curl/servers: /documents/..
             raise ValueError(f"invalid path param {key!r}: {text!r}")
         path = path.replace("{" + key + "}", quote(text, safe=""))

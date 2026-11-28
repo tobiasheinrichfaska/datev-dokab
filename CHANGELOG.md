@@ -40,6 +40,13 @@ The `pyproject.toml` version is bumped together with the release tag.
 - `inapp`: type guards for the checkout user / SID, `my_dms_id` only when SID-matched; a created but
   unlinked filing is reported as non-retryable (`ok: False`).
 
+### Fixed (audit round 7)
+- Create inputs are validated before the upload: `domain_id` / `folder_id` / `register_id` must be integers in
+  1..2**63-1 (a bool, float, 0, fullwidth digits or padded string is a `DatevError`), `client_guid` / `user_guid`
+  GUIDs, `receipt_date` an ISO date, `fiscal_year` 1..9999 and `fiscal_month` 1..12 (an invalid year is an error,
+  no longer silently dropped). `build_url` rejects empty / `None` ids, `parse_checkout_path` only returns file ids
+  of 1..19 ASCII digits within 1..2**63-1, `validate_base_url` rejects `https://h:` and port 0 / > 65535.
+
 ### Fixed (audit round 6)
 - A deeply nested 4xx/5xx error body is a `DatevError` (was a raw `RecursionError`, which turned a 5xx on
   the write-back `PUT` into `error` instead of `maybe_written`); error messages carry at most 500 characters

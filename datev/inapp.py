@@ -23,14 +23,14 @@ import hashlib
 import os
 import re
 import tempfile
-from datetime import datetime
+from datetime import date, datetime
 
 from ._log import diag, logger
 from .provenance import parse_checkout_path
 from .client import _ascii_id
 from .types import (DatevAuthError, DatevError, DatevLicenseError, DatevMaybeCreated,
                     DatevNotSent, DatevUnparseableResponse, program_keeps_revisions)
-from .writeback import CHECKED_OUT_SELF, LOCKED, OK, decide_save_back
+from .writeback import _GUID_RE, CHECKED_OUT_SELF, LOCKED, OK, decide_save_back
 
 
 def sha256(data) -> str:
@@ -180,11 +180,21 @@ def build_create_payload(*, file_id, client_guid, description, user_guid, domain
     Veranlagungszeitraum/-monat, ints). ``created`` sets the structure-item technical dates
     (default now)."""
     when = created or _now_iso()
+    # Everything caller-supplied is validated HERE, and file_document builds the payload once before
+    # the upload, so a bad value is an error instead of an orphan file on a rollback-less server.
+    for what, guid in (("client_guid", client_guid), ("user_guid", user_guid)):
+        if not isinstance(guid, str) or not _GUID_RE.fullmatch(guid):
+            raise DatevError(f"Ungültige {what}: {str(guid)[:40]!r}")
+    domain = _ascii_id(domain_id, "domain_id")
+    folder = None if folder_id is None else _ascii_id(folder_id, "folder_id")
+    register = None if register_id is None else _ascii_id(register_id, "register_id")
+    receipt = _checked_date(receipt_date)
+    year, month = _checked_period(fiscal_year, fiscal_month)
     payload = {
         "class": {"id": 1},
         "correspondence_partner_guid": client_guid,
         "description": description,
-        "domain": {"id": int(domain_id)},
+        "domain": {"id": domain},
         "user": {"id": user_guid},
         "structure_items": [{
             "name": structure_name, "type": 1,
@@ -193,32 +203,60 @@ def build_create_payload(*, file_id, client_guid, description, user_guid, domain
             "document_file_id": int(file_id),
         }],
     }
-    if folder_id is not None:
-        payload["folder"] = {"id": int(folder_id)}
-    if register_id is not None:
-        payload["register"] = {"id": int(register_id)}
-    if receipt_date:
-        payload["receipt_date"] = receipt_date  # DATEV "date of the receipt or the document"
-    _apply_fiscal_period(payload, fiscal_year, fiscal_month)
+    if folder is not None:
+        payload["folder"] = {"id": folder}
+    if register is not None:
+        payload["register"] = {"id": register}
+    if receipt:
+        payload["receipt_date"] = receipt  # DATEV "date of the receipt or the document"
+    if year is not None:
+        payload["year"] = year
+        if month is not None:
+            payload["month"] = month
     return payload
 
 
-def _apply_fiscal_period(payload, year, month):
-    """Set the Veranlagungszeitraum on the DocumentCreate body. The DATEV DMS Document spec
-    names these ``year`` (int32, "Year of the assessment basis") and ``month`` (int16, "Month
-    of the assessment") — set each only when given (a year without a month is valid; a month
-    alone is meaningless on its own and dropped)."""
-    if year in (None, ""):
-        return
-    try:
-        payload["year"] = int(year)
-    except (TypeError, ValueError):
-        return
-    if month not in (None, ""):
+_DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}:[0-9]{2})?")
+_YEAR_RE = re.compile(r"[0-9]{1,4}")
+
+
+def _checked_date(value):
+    """``None``/``''`` = not given; otherwise an ISO ``YYYY-MM-DD`` calendar date (optionally with a
+    ``THH:MM:SS`` time, as the host/DATEV use it) as str, or a ``datetime.date``; anything else is a ``DatevError`` (never sent to the server to fail there)."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, date) and not isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, str) and _DATE_RE.fullmatch(value):
         try:
-            payload["month"] = int(month)
-        except (TypeError, ValueError):
+            datetime.fromisoformat(value)
+            return value
+        except ValueError:
             pass
+    raise DatevError(f"Ungültiges Belegdatum: {str(value)[:40]!r}")
+
+
+def _checked_int(value, what, low, high):
+    """An int (never bool) or a short ASCII digit string within ``low..high``, else ``DatevError``."""
+    number = None
+    if isinstance(value, bool):
+        pass
+    elif isinstance(value, int):
+        number = value
+    elif isinstance(value, str) and _YEAR_RE.fullmatch(value):
+        number = int(value)
+    if number is None or not low <= number <= high:
+        raise DatevError(f"Ungültige Angabe {what}: {str(value)[:40]!r}")
+    return number
+
+
+def _checked_period(year, month):
+    """The Veranlagungszeitraum: DATEV ``year`` (1..9999) and ``month`` (1..12), each ``None``/``''``
+    when not given. An invalid value raises ``DatevError`` (filing without the year silently would be
+    a data error); a month without a year is meaningless on its own and is dropped."""
+    year = None if year in (None, "") else _checked_int(year, "Veranlagungsjahr", 1, 9999)
+    month = None if month in (None, "") else _checked_int(month, "Veranlagungsmonat", 1, 12)
+    return year, (month if year is not None else None)
 
 
 def _structure_items_list(structure_items):

@@ -140,9 +140,9 @@ def test_file_document_with_not_sent_raises_without_maybe_created():
         def create_document(self, payload):
             raise DatevNotSent("refused")
     c = C()
-    c.users = [{"id": "u1", "active": True}]
+    c.users = [{"id": "0b0b0b0b-0000-4000-8000-000000000001", "active": True}]
     with pytest.raises(DatevNotSent):
-        DatevService(c).file_document(b"%PDF", client_guid="c", description="d")
+        DatevService(c).file_document(b"%PDF", client_guid="0c0c0c0c-0000-4000-8000-00000000000c", description="d")
 
 
 def test_datev_not_sent_is_exported_and_a_datev_error():
@@ -329,7 +329,7 @@ def test_maybe_created_result_carries_the_http_status(status):
         def create_document(self, payload):
             raise DatevMaybeCreated("x", status, "b")
     c = C(new_file_id=4711)
-    c.users = [{"id": "u1", "active": True}]
-    res = DatevService(c).file_document(b"%PDF", client_guid="c", description="d")
+    c.users = [{"id": "0b0b0b0b-0000-4000-8000-000000000001", "active": True}]
+    res = DatevService(c).file_document(b"%PDF", client_guid="0c0c0c0c-0000-4000-8000-00000000000c", description="d")
     assert res["maybe_created"] is True and res["http_status"] == status
     assert res["file_id"] == 4711 and "created" not in res

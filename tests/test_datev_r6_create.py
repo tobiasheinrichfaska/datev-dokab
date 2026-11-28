@@ -6,7 +6,7 @@ import pytest
 
 from datev.client import DatevConnectClient
 from datev.inapp import DatevService
-from datev.types import DatevConfig, DatevUnparseableResponse, HttpResponse
+from datev.types import DatevConfig, DatevError, DatevUnparseableResponse, HttpResponse
 
 from test_datev_inapp import FakeClient
 
@@ -15,25 +15,22 @@ NEW = "0a0a0a01-0000-4000-8000-0000000000aa"
 LOC = f"https://h:1/datev/api/dms/v2/documents/{NEW}"
 
 
-@pytest.mark.parametrize("kw,exc", [
-    ({"folder_id": "abc"}, ValueError),
-    ({"register_id": "x"}, ValueError),
-    ({"domain_id": None}, TypeError),
-    ({"domain_id": "x"}, ValueError),
-    ({"folder_id": [1]}, TypeError),
+@pytest.mark.parametrize("kw", [
+    {"folder_id": "abc"}, {"register_id": "x"}, {"domain_id": None}, {"domain_id": "x"},
+    {"folder_id": [1]},
 ])
-def test_bad_ids_are_rejected_before_the_upload(kw, exc):
+def test_bad_ids_are_rejected_before_the_upload(kw):
     client = FakeClient()
-    client.users = [{"id": "u1", "active": True}]
-    with pytest.raises(exc):
-        DatevService(client).file_document(b"%PDF", client_guid="c", description="d", **kw)
+    client.users = [{"id": "0b0b0b0b-0000-4000-8000-000000000001", "active": True}]
+    with pytest.raises(DatevError):
+        DatevService(client).file_document(b"%PDF", client_guid="0c0c0c0c-0000-4000-8000-00000000000c", description="d", **kw)
     assert client.uploaded == [] and client.creates == []     # no orphan file, no create
 
 
 def test_valid_ids_still_upload_and_create():
     client = FakeClient()
-    client.users = [{"id": "u1", "active": True}]
-    res = DatevService(client).file_document(b"%PDF", client_guid="c", description="d",
+    client.users = [{"id": "0b0b0b0b-0000-4000-8000-000000000001", "active": True}]
+    res = DatevService(client).file_document(b"%PDF", client_guid="0c0c0c0c-0000-4000-8000-00000000000c", description="d",
                                              folder_id="177", register_id=461, domain_id="1")
     assert res["ok"] and client.uploaded == [b"%PDF"]
     # the payload carries the REAL file id, not the validation dummy
@@ -61,12 +58,12 @@ def test_unparseable_body_without_a_guid_location_still_raises(headers):
 def test_file_document_links_when_body_is_garbage_but_location_names_the_document():
     def tr(method, url, headers, body=None):
         if url.endswith("/users"):
-            return HttpResponse(200, {}, b'[{"id":"u1","active":true}]')
+            return HttpResponse(200, {}, b'[{"id":"0b0b0b0b-0000-4000-8000-000000000001","active":true}]')
         if url.endswith("/document-files"):
             return HttpResponse(201, {}, b'{"id":"77"}')
         if url.endswith("/documents"):
             return HttpResponse(201, {"location": LOC}, b"<html>")
         return HttpResponse(404, {}, b"")
     res = DatevService(DatevConnectClient(CFG, tr)).file_document(
-        b"%PDF", client_guid="c", description="d")
+        b"%PDF", client_guid="0c0c0c0c-0000-4000-8000-00000000000c", description="d")
     assert res["ok"] is True and res["provenance"]["doc_guid"] == NEW
