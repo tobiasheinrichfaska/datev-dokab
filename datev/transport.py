@@ -12,6 +12,7 @@ import os
 import ssl
 import subprocess
 import tempfile
+import time
 import urllib.error
 import urllib.request
 
@@ -52,7 +53,7 @@ def make_urllib_transport(allow_self_signed=False, timeout=30):
             headers_out = {k.lower(): v for k, v in e.headers.items()} if e.headers else {}
             return HttpResponse(e.code, headers_out, body_bytes or b"")
 
-    return transport
+    return with_get_retry(transport)
 
 
 def parse_header_dump(text):
@@ -83,7 +84,7 @@ def build_curl_args(method, url, headers, allow_self_signed, out_path, body_path
     """Pure: the curl command line for one SSO request.
     ``--negotiate -u :`` authenticates as the current Windows user; ``--http1.1`` avoids the
     HTTP/2 framing errors that show up as ``http_code 000`` on large bodies (the big documents
-    list); bounded timeouts + one retry let a transient drop self-heal; ``--compressed`` shrinks
+    list); bounded timeouts (the single GET retry is ``with_get_retry``); ``--compressed`` shrinks
     big JSON. Status → stdout (``-w``), body → ``out_path`` (``-o``, binary-safe so a fetched PDF
     survives). A request body is passed as a **file** (``--data-binary @<path>``), NOT stdin:
     Negotiate sends an unauthenticated probe first and must **replay** the body on the
@@ -96,11 +97,9 @@ def build_curl_args(method, url, headers, allow_self_signed, out_path, body_path
             "--http1.1", "--negotiate", "-u", ":",
             "--connect-timeout", "15", "--max-time", "30",
             "--compressed", "-X", method, "-w", "%{http_code}", "-o", out_path]
-    if method.upper() in ("GET", "HEAD"):
-        # Only idempotent reads are retried: curl would re-POST a request that timed out or got a
-        # 5xx although the server may already have committed it (duplicate DATEV documents).
-        i = args.index("--compressed")
-        args[i:i] = ["--retry", "1", "--retry-connrefused", "--retry-delay", "2"]
+    # No curl --retry: its HTTP-5xx rules differ per curl version (a 503 on GET was not retried by
+    # the CI runners' curl) and it would re-POST a request that may already be committed
+    # (duplicate DATEV documents). The one retry of idempotent reads is ``with_get_retry``.
     if header_path is not None:
         args += ["-D", header_path]     # dump response headers (Location carries a created id)
     if allow_self_signed:
@@ -115,6 +114,27 @@ def build_curl_args(method, url, headers, allow_self_signed, out_path, body_path
         args += ["-H", "Expect:", "--data-binary", "@" + body_path]
     args.append(url)
     return args
+
+
+_TRANSIENT = frozenset({408, 429, 500, 502, 503, 504})
+
+
+def with_get_retry(once, sleep=time.sleep, delay=2):
+    """Wrap a transport: GET/HEAD are retried ONCE after ``delay`` s on a transient HTTP status
+    (408/429/500/502/503/504) or a transport failure. Every other method is sent exactly once
+    (a POST that got a 5xx may already be committed). Deterministic, independent of curl's version."""
+    def call(method, url, headers, body=None):
+        if method.upper() not in ("GET", "HEAD"):
+            return once(method, url, headers, body)
+        try:
+            resp = once(method, url, headers, body)
+            if resp.status not in _TRANSIENT:
+                return resp
+        except DatevError:
+            pass
+        sleep(delay)
+        return once(method, url, headers, body)
+    return call
 
 
 def make_curl_sso_transport(allow_self_signed=False, timeout=40, curl=None):
@@ -179,4 +199,4 @@ def make_curl_sso_transport(allow_self_signed=False, timeout=40, curl=None):
                 except OSError:
                     pass
 
-    return transport
+    return with_get_retry(transport)

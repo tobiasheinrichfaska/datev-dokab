@@ -40,16 +40,67 @@ def _raising_client(exc):
 
 
 # --- R3-1: curl --retry only for GET -----------------------------------------------------------
-@pytest.mark.parametrize("method", ["GET", "HEAD"])
-def test_get_keeps_the_retry(method):
+@pytest.mark.parametrize("method", ["GET", "HEAD", "POST", "PUT", "DELETE", "PATCH"])
+def test_curl_itself_never_retries(method):
+    # curl's HTTP-5xx retry rules differ between versions (CI: a 503 on GET was not retried by
+    # the ubuntu-26.04 curl) -> the single GET retry lives in Python (with_get_retry), not in flags.
     args = build_curl_args(method, "https://h/x", {}, False, "o", curl="curl")
-    assert "--retry" in args and "--retry-delay" in args
+    assert not [a for a in args if a.startswith("--retry")]
+
+
+def _seq(*results):
+    calls = []
+
+    def once(method, url, headers, body=None):
+        calls.append(method)
+        r = results[min(len(calls), len(results)) - 1]
+        if isinstance(r, Exception):
+            raise r
+        return r
+    return once, calls
+
+
+def _R(status):
+    return HttpResponse(status, {}, b"")
+
+
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+@pytest.mark.parametrize("status", [408, 429, 500, 502, 503, 504])
+def test_get_retries_once_on_transient_status(method, status):
+    once, calls = _seq(_R(status), _R(200))
+    slept = []
+    r = transport.with_get_retry(once, sleep=slept.append)(method, "u", {})
+    assert r.status == 200 and len(calls) == 2 and slept == [2]
+
+
+def test_get_retry_is_bounded_to_one():
+    once, calls = _seq(_R(503), _R(503), _R(200))
+    assert transport.with_get_retry(once, sleep=lambda s: None)("GET", "u", {}).status == 503
+    assert len(calls) == 2
+
+
+def test_get_retries_once_on_transport_failure():
+    once, calls = _seq(DatevError("SSO/curl fehlgeschlagen: x"), _R(200))
+    assert transport.with_get_retry(once, sleep=lambda s: None)("GET", "u", {}).status == 200
+    assert len(calls) == 2
 
 
 @pytest.mark.parametrize("method", ["POST", "PUT", "DELETE", "PATCH"])
-def test_non_get_never_retries(method):
-    args = build_curl_args(method, "https://h/x", {}, False, "o", curl="curl")
-    assert not [a for a in args if a.startswith("--retry")]
+def test_non_get_is_never_retried(method):
+    once, calls = _seq(_R(503), _R(201))
+    assert transport.with_get_retry(once, sleep=lambda s: None)(method, "u", {}, b"x").status == 503
+    assert len(calls) == 1
+    once, calls = _seq(DatevError("boom"), _R(201))
+    with pytest.raises(DatevError):
+        transport.with_get_retry(once, sleep=lambda s: None)(method, "u", {}, b"x")
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("status", [200, 304, 400, 401, 404])
+def test_get_does_not_retry_other_statuses(status):
+    once, calls = _seq(_R(status), _R(200))
+    assert transport.with_get_retry(once, sleep=lambda s: None)("GET", "u", {}).status == status
+    assert len(calls) == 1
 
 
 def _tls_server(tmp_path, handler):
@@ -115,10 +166,14 @@ def test_a_503_on_get_is_still_retried(tmp_path):
 
     srv = _tls_server(tmp_path, H)
     try:
-        r = _plain_curl("GET", f"https://127.0.0.1:{srv.server_port}/x", tmp_path)
+        def once(method, url, headers, body=None):      # real curl, one attempt, no curl retry
+            r = _plain_curl(method, url, tmp_path)
+            return HttpResponse(int(r.stdout), {}, b"")
+        r = transport.with_get_retry(once, sleep=lambda s: None)(
+            "GET", f"https://127.0.0.1:{srv.server_port}/x", {})
     finally:
         srv.shutdown()
-    assert r.stdout == "200" and len(hits) == 2
+    assert r.status == 200 and len(hits) == 2
 
 
 # --- R3-1: maybe_created -------------------------------------------------------------------------
