@@ -59,6 +59,8 @@ The `pyproject.toml` version is bumped together with the release tag.
   `ssl.SSLError` to `DatevError`, so GET/HEAD are retried once and a failed `POST /documents` is
   `DatevMaybeCreated`, as documented. README: curl does not retry, `with_get_retry` does.
 
+- Tests: 19 more mutation survivors of the round-8 run are pinned (one assertion each).
+
 ### Fixed (audit round 7)
 - Create inputs are validated before the upload: `domain_id` / `folder_id` / `register_id` must be integers in
   1..2**63-1 (a bool, float, 0, fullwidth digits or padded string is a `DatevError`), `client_guid` / `user_guid`
