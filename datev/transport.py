@@ -22,22 +22,34 @@ from .types import DatevError, HttpResponse
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never follow a redirect: urllib would re-send the Authorization header to the redirect
+    target (another origin, or plain http). The 3xx is returned to the client as a response."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def make_urllib_transport(allow_self_signed=False, timeout=30):
     ctx = ssl.create_default_context()
     if allow_self_signed:
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
 
+    opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx), _NoRedirect)
+
     def transport(method, url, headers, body=None):
         req = urllib.request.Request(url, data=body, method=method, headers=headers or {})
         try:
-            with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
-                return HttpResponse(resp.status, dict(resp.headers.items()), resp.read())
+            with opener.open(req, timeout=timeout) as resp:
+                # lower-case keys, like the curl transport (the client looks up "location")
+                return HttpResponse(resp.status,
+                                    {k.lower(): v for k, v in resp.headers.items()}, resp.read())
         except urllib.error.HTTPError as e:
             # A 4xx/5xx is a normal response we want to inspect (license envelope, 401, …),
             # not an exception — hand the body back to the client for error mapping.
             body_bytes = e.read() if hasattr(e, "read") else b""
-            headers_out = dict(e.headers.items()) if e.headers else {}
+            headers_out = {k.lower(): v for k, v in e.headers.items()} if e.headers else {}
             return HttpResponse(e.code, headers_out, body_bytes or b"")
 
     return transport
@@ -107,15 +119,27 @@ def make_curl_sso_transport(allow_self_signed=False, timeout=40, curl=None):
     # re-drains its pipes after killing curl and can block forever if a handle survives; with
     # files there is nothing to drain, so a hung call is killed and surfaced cleanly. timeout (40)
     # > curl's --max-time (30) so curl normally self-reports first; this is the hard backstop.
+    def _mk(prefix):
+        # mkstemp hands back an OPEN fd; close it right away (we only need the name — curl and
+        # our own open() re-open it). Dropping the fd leaked 4 per request and, on Windows,
+        # made os.remove fail with a sharing violation (temp files stayed in %TEMP%).
+        fd, path = tempfile.mkstemp(prefix=prefix)
+        os.close(fd)
+        return path
+
     def transport(method, url, headers, body=None):
-        paths = {k: tempfile.mkstemp(prefix=f"datevprobe_{k}_")[1] for k in
-                 ("out", "hdr", "status", "err")}
-        body_path = None
-        if body is not None:                       # write the body to a re-readable file
-            bfd, body_path = tempfile.mkstemp(prefix="datevprobe_body_")
-            with os.fdopen(bfd, "wb") as bf:
-                bf.write(body)
+        created = []   # everything we create is tracked so ``finally`` removes whatever exists
         try:
+            paths = {}
+            for k in ("out", "hdr", "status", "err"):
+                paths[k] = _mk(f"datevprobe_{k}_")
+                created.append(paths[k])
+            body_path = None
+            if body is not None:                   # write the body to a re-readable file
+                body_path = _mk("datevprobe_body_")
+                created.append(body_path)
+                with open(body_path, "wb") as bf:
+                    bf.write(body)
             args = build_curl_args(method, url, headers, allow_self_signed, paths["out"],
                                    body_path, paths["hdr"], curl)
             with open(paths["status"], "wb") as sf, open(paths["err"], "wb") as ef:
@@ -141,11 +165,10 @@ def make_curl_sso_transport(allow_self_signed=False, timeout=40, curl=None):
                 raise DatevError(f"SSO/curl fehlgeschlagen: {err or 'kein Statuscode (curl.exe vorhanden?)'}")
             return HttpResponse(status, resp_headers, data)
         finally:
-            for p in list(paths.values()) + [body_path]:
-                if p:
-                    try:
-                        os.remove(p)
-                    except OSError:
-                        pass
+            for p in created:
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
 
     return transport
