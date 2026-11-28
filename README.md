@@ -11,7 +11,7 @@ except the real network call is unit-testable.
 
 ## Requirements
 
-- Python >= 3.10
+- Python >= 3.12 (the versions CI covers: 3.12, 3.13, 3.14; the host application needs 3.12+ as well)
 - **Windows with `curl.exe`** (in-box since Windows 10 1803) for the default SSO transport
   (`--negotiate -u :`, authenticates as the logged-in Windows user). The pure logic and the tests run on any OS.
 - A reachable on-prem DATEVconnect server (not included; no vendor spec is shipped).
@@ -56,6 +56,17 @@ The built-in default host `your-datev-server:58452` is a placeholder; set the re
   document `user` falls back to the first active DATEV user, and checkout ownership is decided by the
   Windows session user name only.
 - Vendor OpenAPI specs are vendor IP and are deliberately not part of this repository.
+
+## Diagnostics and privacy
+
+`DatevService` writes always-on diagnostic breadcrumbs through `datev._log.diag` (the host persists them,
+e.g. as `belegtool_diag.log`, bounded in size). The checkout-ownership lines intentionally contain the
+**Windows user name, computer name and SID, the DATEV user names/ids and the checkout computer** - they are
+the evidence needed to diagnose checkout ownership on terminal servers. Treat that log as personal data and
+do not share it unredacted.
+
+A created-but-unlinked filing (`file_document` returns `ok: False, created: True, linked: False` with a
+`file_id`) means the document EXISTS in DATEV: callers must not file it again.
 
 ## Trademark notice
 
