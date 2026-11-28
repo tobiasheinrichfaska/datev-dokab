@@ -5,10 +5,12 @@ a ``datev.config.json`` next to the exe ({base_url, auth, user, password, verify
 loopback-aware self-signed TLS, and auth-mode resolution."""
 import json
 import os
-import os
 import sys
 from pathlib import Path
 from urllib.parse import urlparse
+
+from ._log import logger
+from .types import DatevError
 
 CONFIG_NAME = "datev.config.json"
 DMS_PATH = "/datev/api/dms/v2"  # the Dokumentenablage API base path (spec: document management 2.3.1)
@@ -38,14 +40,34 @@ def basis_dir():
     return Path(__file__).resolve().parent.parent
 
 
+def _decode_config(raw: bytes) -> str:
+    """Config bytes -> text. Tolerates a UTF-8 BOM (PowerShell 5 / old Notepad default) and
+    UTF-16 with a BOM; anything else is UTF-8."""
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16")
+    return raw.decode("utf-8-sig")
+
+
 def load_config(path=None):
-    """Load datev.config.json (explicit path, else next to the exe — never the CWD). {} if none."""
+    """Load datev.config.json (explicit path, else next to the exe — never the CWD). ``{}`` when
+    the file does not exist. A file that EXISTS but cannot be used (unreadable, bad encoding, bad
+    JSON, not a JSON object) raises a clear ``DatevError`` naming the file — it must never
+    silently degrade to the placeholder host."""
     candidates = [Path(path)] if path else [basis_dir() / CONFIG_NAME]
     for p in candidates:
+        p = Path(p)
         try:
-            return json.loads(Path(p).read_text(encoding="utf-8"))
-        except (FileNotFoundError, json.JSONDecodeError):
+            cfg = json.loads(_decode_config(p.read_bytes()))
+        except FileNotFoundError:
             continue
+        except (OSError, ValueError) as e:      # JSONDecodeError/UnicodeDecodeError are ValueErrors
+            logger.warning("[datev] config %s unusable: %s", p, e)
+            raise DatevError(f"{p.name} ist nicht lesbar ({p}): {e}") from e
+        if not isinstance(cfg, dict):
+            logger.warning("[datev] config %s is not a JSON object", p)
+            raise DatevError(f"{p.name} ({p}) muss ein JSON-Objekt sein, nicht "
+                             f"{type(cfg).__name__}.")
+        return cfg
     return {}
 
 
@@ -73,7 +95,7 @@ def dms_base_url(cfg, default=DEFAULT_BASE + DMS_PATH):
     and force ``/datev/api/dms/v2``. No usable host ⇒ ``default``
     (the on-prem DATEV server, not localhost)."""
     raw = (cfg or {}).get("base_url")
-    if not raw:
+    if not raw or not isinstance(raw, str):
         return default
     p = urlparse(raw)
     # Only plain https with a real host: no other scheme (cleartext Negotiate, ftp/smb/file via
