@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import tempfile
 from datetime import datetime
 
 from ._log import diag, logger
@@ -34,6 +35,27 @@ from .writeback import CHECKED_OUT_SELF, LOCKED, OK, decide_save_back
 
 def sha256(data) -> str:
     return hashlib.sha256(data or b"").hexdigest()
+
+
+def _write_backup_atomic(path, data):
+    """Write ``data`` to ``path`` atomically: a temp file in the SAME directory (so ``os.replace`` is
+    a rename, not a copy), flushed + fsynced, then swapped in. A failure at any point removes the
+    temp file and re-raises; an existing backup of the same name is never truncated or half-written
+    (the only undo on revision-less DokAb must not be destroyed by a failed refresh)."""
+    directory = os.path.dirname(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(prefix=os.path.basename(path) + ".", suffix=".tmp", dir=directory)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def _now_iso():
@@ -366,6 +388,8 @@ class DatevService:
         and only on verdict ``ok`` performs upload + ``PUT structure-item`` (after backing up
         the just-fetched server bytes locally — the only undo on revision-less DokAb).
         Returns ``{ok, verdict, ...}``; any non-ok verdict means: do a filesystem save instead."""
+        if not edited_bytes:       # never overwrite a DATEV document with an empty file
+            return {"ok": False, "verdict": "error", "error": "Keine Daten zum Zurückschreiben."}
         doc_guid = provenance.get("doc_guid")
         file_id = provenance.get("file_id")
         sid = provenance.get("structure_item_id")
@@ -421,8 +445,7 @@ class DatevService:
                 safe_fid = re.sub(r"[^0-9]", "", str(file_id)) or "f"
                 backup_path = os.path.join(
                     backup_dir, f"datev_backup_{safe_guid}_{safe_fid}.pdf")
-                with open(backup_path, "wb") as f:
-                    f.write(remote_bytes or b"")
+                _write_backup_atomic(backup_path, remote_bytes or b"")
             except OSError:
                 backup_path = None
         # The guard has passed; the upload + PUT are the only steps that actually overwrite.
