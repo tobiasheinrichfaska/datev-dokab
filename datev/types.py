@@ -39,6 +39,11 @@ class DatevAuthError(DatevError):
     """A 401 from DATEVconnect (bad/missing credentials)."""
 
 
+class DatevUnparseableResponse(DatevError):
+    """A response whose body could not be parsed (e.g. a 2xx with HTML/invalid JSON). The
+    status tells whether the server acted: for a 2xx the request may have taken effect."""
+
+
 class DatevLicenseError(DatevError):
     """DATEVconnect reports a missing component license (e.g. Dokumentenmanagement,
     product 63218): auth worked but the feature is not licensed on this install."""

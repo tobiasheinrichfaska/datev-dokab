@@ -26,7 +26,7 @@ from datetime import datetime
 
 from ._log import diag, logger
 from .provenance import parse_checkout_path
-from .types import program_keeps_revisions
+from .types import DatevUnparseableResponse, program_keeps_revisions
 from .writeback import CHECKED_OUT_SELF, LOCKED, OK, decide_save_back
 
 
@@ -507,15 +507,18 @@ class DatevService:
             user_guid=user_guid, domain_id=domain_id, folder_id=folder_id,
             register_id=register_id, structure_name=structure_name,
             receipt_date=document_date, fiscal_year=fiscal_year, fiscal_month=fiscal_month)
-        created = self._client.create_document(payload)
+        try:
+            created = self._client.create_document(payload)
+        except DatevUnparseableResponse as e:
+            if e.status is not None and 200 <= e.status < 300:
+                # POST /documents answered 2xx but the body is unusable: the document EXISTS.
+                return self._created_unlinked(file_id, description, e.status)
+            raise
         new_guid = created.get("id")
         if not new_guid:
             # The upload + create went through, but the server named no document id (neither
-            # body nor Location): the document EXISTS yet cannot be linked — say so, never
-            # report a clean success with an empty doc_guid.
-            return {"ok": False, "created": True, "http_status": created.get("http_status"),
-                    "error": "Dokument angelegt, aber DATEV nannte keine Dokument-ID "
-                             "(Verknüpfung nicht möglich)."}
+            # body nor Location): the document EXISTS yet cannot be linked.
+            return self._created_unlinked(file_id, description, created.get("http_status"))
         sid = None
         try:
             sid = structure_item_id_for_file(
@@ -525,6 +528,15 @@ class DatevService:
         prov = {"doc_guid": new_guid, "file_id": file_id, "structure_item_id": sid,
                 "correspondence_partner_guid": client_guid, "source_name": structure_name}
         return {"ok": True, "provenance": prov, "http_status": created.get("http_status")}
+
+    @staticmethod
+    def _created_unlinked(file_id, description, http_status):
+        """The 'created, unlinked' state: the document exists in DATEV (DokAb has no rollback), so
+        the caller must NEVER file again; ``ok`` stays False so nothing adopts provenance."""
+        return {"ok": False, "created": True, "linked": False, "file_id": file_id,
+                "http_status": http_status,
+                "error": "Dokument wurde in DATEV angelegt, konnte aber nicht verknüpft werden - "
+                         f"NICHT erneut ablegen, in DATEV prüfen (Beleg: {description})."}
 
     def _safe_users(self):
         try:
