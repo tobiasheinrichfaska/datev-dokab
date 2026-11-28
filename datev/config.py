@@ -50,14 +50,19 @@ def _decode_config(raw: bytes) -> str:
 
 def load_config(path=None):
     """Load datev.config.json (explicit path, else next to the exe — never the CWD). ``{}`` when
-    the file does not exist. A file that EXISTS but cannot be used (unreadable, bad encoding, bad
+    the file does not exist or is empty/whitespace-only (logged). A file that EXISTS but cannot be used (unreadable, bad encoding, bad
     JSON, not a JSON object) raises a clear ``DatevError`` naming the file — it must never
     silently degrade to the placeholder host."""
     candidates = [Path(path)] if path else [basis_dir() / CONFIG_NAME]
     for p in candidates:
         p = Path(p)
         try:
-            cfg = json.loads(_decode_config(p.read_bytes()))
+            text = _decode_config(p.read_bytes())
+            if not text.strip():
+                # A created-but-empty file is a normal artefact (nothing configured, nothing lost).
+                logger.warning("[datev] config %s is empty - treated as {}", p)
+                return {}
+            cfg = json.loads(text)
         except FileNotFoundError:
             continue
         except (OSError, ValueError) as e:      # JSONDecodeError/UnicodeDecodeError are ValueErrors

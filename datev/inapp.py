@@ -26,7 +26,7 @@ from datetime import datetime
 
 from ._log import diag, logger
 from .provenance import parse_checkout_path
-from .types import DatevUnparseableResponse, program_keeps_revisions
+from .types import DatevError, DatevUnparseableResponse, program_keeps_revisions
 from .writeback import CHECKED_OUT_SELF, LOCKED, OK, decide_save_back
 
 
@@ -270,8 +270,17 @@ class DatevService:
             # was previously IGNORED here — connect() only ever read the settings override, so
             # a shipped datev.config.json never took effect (v3.10.0 bug). dms_base_url() pins
             # the /datev/api/dms/v2 path onto whichever host:port wins.
-            file_cfg = load_config()
             override = (settings or {}).get("dms_base_url")
+            try:
+                file_cfg = load_config()
+            except DatevError:
+                if not override:
+                    raise            # the file is the only source: fail loudly, never a silent default
+                # A settings override decides the host; a broken file must not block it. Without
+                # file settings verify_tls falls to its defaults (self-signed only for loopback).
+                logger.warning("[datev] unusable datev.config.json ignored: settings override wins",
+                               exc_info=True)
+                file_cfg = {}
             if override:
                 base = dms_base_url({"base_url": override})
             else:
