@@ -85,6 +85,15 @@ def test_rc28_after_connect_or_unknown_stays_maybe_sent(monkeypatch, status):
     assert not isinstance(ei.value, DatevNotSent)
 
 
+@pytest.mark.parametrize("rc", [52, 55, 56, 18, 92, 99])
+def test_only_exit_28_can_be_promoted_to_not_sent(monkeypatch, rc):
+    """Zero timings with any other exit code (e.g. an empty reply) stay maybe-sent."""
+    _patch_popen(monkeypatch, FakeProc(rc, status=b"000 0.000000 0", err=b"curl: boom"))
+    with pytest.raises(DatevError) as ei:
+        _call("POST")
+    assert not isinstance(ei.value, DatevNotSent)
+
+
 def test_create_document_after_connect_timeout_is_not_maybe_created(monkeypatch):
     _patch_popen(monkeypatch, FakeProc(28, status=b"000 0.000000 0"))
     c = DatevConnectClient(CFG, make_curl_sso_transport(curl="curl"))
