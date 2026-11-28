@@ -75,8 +75,10 @@ def pick_connection_user(users, my_sid=None):
 
     Accepts either the raw SCIM envelope (``{resources:[...]}``) or a plain list."""
     resources = users.get("resources", users) if isinstance(users, dict) else users
+    if not isinstance(resources, list):     # 5 / "x" / {"resources": 7}: no usable rows
+        return None
     parsed = []
-    for u in (resources or []):
+    for u in resources:
         if not isinstance(u, dict):
             continue
         sid = ((u.get("linked_windows_identity") or {}).get("value")
@@ -158,11 +160,12 @@ def _parse_folders(folders):
     """Defensive: normalize a domain's folders (+ nested registers) into
     ``[{id, name, registers:[{id, name}]}]``. Tolerates missing/oddly-named keys."""
     out = []
-    for f in (folders or []):
+    for f in (folders if isinstance(folders, list) else []):
         if not isinstance(f, dict) or f.get("id") is None:
             continue
         regs = []
-        for r in (f.get("registers") or f.get("register") or []):
+        rows = f.get("registers") or f.get("register") or []
+        for r in (rows if isinstance(rows, list) else []):
             if isinstance(r, dict) and r.get("id") is not None:
                 regs.append({"id": r["id"], "name": (r.get("name") or "").strip()})
         out.append({"id": f["id"], "name": (f.get("name") or "").strip(), "registers": regs})
@@ -454,7 +457,13 @@ class DatevService:
         #   • checked out by ME → CHECKED_OUT_SELF: the API write-back is impossible, the caller saves
         #     the local working copy and the user checks it in via DATEV (the native DokOrg flow);
         #   • not checked out → the guarded in-place API write-back below.
-        checked_out_by_other = checked_out_now and not self._is_my_checkout(doc)
+        mine = False
+        if checked_out_now:
+            try:
+                mine = self._is_my_checkout(doc)
+            except Exception:       # a hostile /users answer: conservative "not mine" -> LOCKED
+                logger.warning("[datev] checkout ownership check failed", exc_info=True)
+        checked_out_by_other = checked_out_now and not mine
         if checked_out_now:
             verdict = LOCKED if checked_out_by_other else CHECKED_OUT_SELF
             diag(f"[datev] writeback: checked_out=True by_other={checked_out_by_other} "
@@ -493,7 +502,8 @@ class DatevService:
                 backup_path = os.path.join(
                     backup_dir, f"datev_backup_{safe_guid}_{safe_fid}.pdf")
                 _write_backup_atomic(backup_path, remote_bytes or b"")
-            except OSError as e:
+            except (OSError, ValueError, TypeError) as e:
+                # (ValueError/TypeError: a NUL or non-str ``backup_dir`` from a buggy caller)
                 # No local undo copy => the (revision-less) overwrite would be irreversible:
                 # abort BEFORE anything is uploaded; the caller falls back to a local save.
                 logger.warning("[datev] writeback backup failed - aborting", exc_info=True)
@@ -564,8 +574,10 @@ class DatevService:
         ⇒ no safe target). Tolerates either a bare list or a ``{clients:[…]}`` envelope."""
         data = self._client.list_clients()
         rows = data.get("clients", data) if isinstance(data, dict) else data
+        if not isinstance(rows, list):     # 5 / {"clients": 5}: no usable rows
+            rows = []
         out = []
-        for c in (rows or []):
+        for c in rows:
             if not isinstance(c, dict):
                 continue
             guid = c.get("id") or c.get("guid")
@@ -588,14 +600,16 @@ class DatevService:
             logger.warning("[datev] list_domains failed", exc_info=True)
             return []
         domains = data.get("domains", data) if isinstance(data, dict) else data
-        for dom in (domains or []):
+        if not isinstance(domains, list):
+            domains = []
+        for dom in domains:
             if not isinstance(dom, dict):
                 continue
             if domain_id is not None and dom.get("id") not in (domain_id, str(domain_id)):
                 continue
             return _parse_folders(dom.get("folders") or dom.get("folder") or [])
         # no id match (or single untagged domain) → take the first domain's folders
-        first = next((d for d in (domains or []) if isinstance(d, dict)), None)
+        first = next((d for d in domains if isinstance(d, dict)), None)
         return _parse_folders((first or {}).get("folders") or (first or {}).get("folder") or [])
 
     def file_document(self, pdf_bytes, *, client_guid, description, domain_id=1,

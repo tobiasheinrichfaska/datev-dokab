@@ -177,7 +177,8 @@ _TRANSIENT = frozenset({408, 429, 500, 502, 503, 504})
 
 def with_get_retry(once, sleep=time.sleep, delay=2):
     """Wrap a transport: GET/HEAD are retried ONCE after ``delay`` s on a transient HTTP status
-    (408/429/500/502/503/504) or a transport failure. Every other method is sent exactly once
+    (408/429/500/502/503/504) or a transport failure (``DatevError`` from the curl transport, ``OSError``
+    from the urllib one). Every other method is sent exactly once
     (a POST that got a 5xx may already be committed). Deterministic, independent of curl's version."""
     def call(method, url, headers, body=None):
         if method.upper() not in ("GET", "HEAD"):
@@ -186,7 +187,7 @@ def with_get_retry(once, sleep=time.sleep, delay=2):
             resp = once(method, url, headers, body)
             if resp.status not in _TRANSIENT:
                 return resp
-        except DatevError:
+        except (DatevError, OSError):    # urllib raises URLError/ConnectionResetError (OSError)
             pass
         sleep(delay)
         return once(method, url, headers, body)

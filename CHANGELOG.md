@@ -46,6 +46,10 @@ The `pyproject.toml` version is bumped together with the release tag.
   GUIDs, `receipt_date` an ISO date, `fiscal_year` 1..9999 and `fiscal_month` 1..12 (an invalid year is an error,
   no longer silently dropped). `build_url` rejects empty / `None` ids, `parse_checkout_path` only returns file ids
   of 1..19 ASCII digits within 1..2**63-1, `validate_base_url` rejects `https://h:` and port 0 / > 65535.
+- Shape surprises (`list_domains` / `list_clients` / `list_users` answering a non-list) yield empty results
+  instead of a raw `TypeError`; an ownership check that fails on such an answer counts as "not mine"
+  (`locked`). `with_get_retry` also retries an `OSError` (urllib transport), still GET/HEAD only. A bad
+  `backup_dir` (NUL, non-string, bytes) is verdict `backup_failed`.
 
 ### Fixed (audit round 6)
 - A deeply nested 4xx/5xx error body is a `DatevError` (was a raw `RecursionError`, which turned a 5xx on
