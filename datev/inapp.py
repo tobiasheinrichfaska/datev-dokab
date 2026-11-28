@@ -102,6 +102,12 @@ def pick_connection_user(users, my_sid=None):
     return None
 
 
+def _text_of(value):
+    """A stripped string, or "" for anything that is not a ``str`` (a hostile/odd server may answer a
+    number, list or dict where a name belongs): element-level shape surprises must not raise."""
+    return value.strip() if isinstance(value, str) else ""
+
+
 def checkout_label(doc):
     """A human label of WHO has the document checked out, from a ``get_document`` response, or
     None. The DMS document carries ``checkout_user`` (a User ``{name, id}``) + ``checkout_computer``
@@ -110,9 +116,8 @@ def checkout_label(doc):
     if not isinstance(doc, dict) or not doc.get("checked_out"):
         return None
     user = doc.get("checkout_user")
-    name = (user.get("name") if isinstance(user, dict) else None) or ""
-    computer = doc.get("checkout_computer") or ""
-    name, computer = name.strip(), str(computer).strip()
+    name = _text_of(user.get("name") if isinstance(user, dict) else None)
+    computer = str(doc.get("checkout_computer") or "").strip()
     if name and computer:
         return f"{name} ({computer})"
     return name or computer or None
@@ -167,8 +172,8 @@ def _parse_folders(folders):
         rows = f.get("registers") or f.get("register") or []
         for r in (rows if isinstance(rows, list) else []):
             if isinstance(r, dict) and r.get("id") is not None:
-                regs.append({"id": r["id"], "name": (r.get("name") or "").strip()})
-        out.append({"id": f["id"], "name": (f.get("name") or "").strip(), "registers": regs})
+                regs.append({"id": r["id"], "name": _text_of(r.get("name"))})
+        out.append({"id": f["id"], "name": _text_of(f.get("name")), "registers": regs})
     return out
 
 
@@ -330,7 +335,7 @@ class DatevService:
 
     def __init__(self, client, feature=None, my_sid=None, base_url=None):
         self._client = client
-        self.feature = feature
+        self.feature = feature if isinstance(feature, str) else None   # /info said 5 / ["DMS"]: unknown
         self._my_sid = my_sid
         self._base_url = base_url
 
@@ -483,7 +488,11 @@ class DatevService:
                  f"checkout_computer={doc.get('checkout_computer')!r} → verdict={verdict}")
             out = {"ok": False, "verdict": verdict}
             if verdict == LOCKED:
-                out["checkout_by"] = checkout_label(doc)  # WHO has it (another user)
+                try:
+                    out["checkout_by"] = checkout_label(doc)  # WHO has it (another user)
+                except Exception:       # a hostile answer must not turn LOCKED into an error
+                    logger.warning("[datev] checkout label failed", exc_info=True)
+                    out["checkout_by"] = None
             return out
         try:
             remote_bytes = self._client.get_document_file(file_id)
@@ -597,7 +606,7 @@ class DatevService:
             if not guid:
                 continue
             out.append({"guid": guid, "number": str(c.get("number") or "").strip(),
-                        "name": (c.get("name") or "").strip()})
+                        "name": _text_of(c.get("name"))})
         out.sort(key=lambda r: (r["number"], r["name"]))
         return out
 

@@ -50,6 +50,11 @@ The `pyproject.toml` version is bumped together with the release tag.
 - The message for an invalid caller-supplied id names the German field ("Ungültige Angabe Ordner-ID")
   instead of claiming the server sent it.
 
+- Element-level shape surprises no longer raise: a non-string `name` in folders / registers / clients /
+  `checkout_user` counts as empty (`_text_of`), a hostile `checkout_user.name` on somebody else's checkout is
+  still verdict `locked` (the label is optional), and a non-string `feature` from `/info` is kept as unknown, so
+  `status()` works.
+
 ### Fixed (audit round 7)
 - Create inputs are validated before the upload: `domain_id` / `folder_id` / `register_id` must be integers in
   1..2**63-1 (a bool, float, 0, fullwidth digits or padded string is a `DatevError`), `client_guid` / `user_guid`
