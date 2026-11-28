@@ -26,7 +26,8 @@ from datetime import datetime
 
 from ._log import diag, logger
 from .provenance import parse_checkout_path
-from .types import DatevError, DatevUnparseableResponse, program_keeps_revisions
+from .client import _ascii_id
+from .types import DatevError, DatevMaybeCreated, DatevUnparseableResponse, program_keeps_revisions
 from .writeback import CHECKED_OUT_SELF, LOCKED, OK, decide_save_back
 
 
@@ -261,7 +262,7 @@ class DatevService:
         (``dms_base_url`` override, else the loopback default)."""
         base = None
         if client is None:
-            from .config import dms_base_url, self_signed_allowed, load_config
+            from .config import dms_base_url, self_signed_allowed, load_config, validate_base_url
             from .transport import make_curl_sso_transport
             from .client import DatevConnectClient
             from .types import DatevConfig
@@ -282,8 +283,11 @@ class DatevService:
                                exc_info=True)
                 file_cfg = {}
             if override:
+                validate_base_url(override)          # DatevError, never urlparse's ValueError
                 base = dms_base_url({"base_url": override})
             else:
+                if file_cfg.get("base_url"):
+                    validate_base_url(file_cfg["base_url"])
                 base = dms_base_url(file_cfg)  # honour the file's base_url (else default)
             allow_self_signed = self_signed_allowed(file_cfg, base)
             cfg = DatevConfig(base_url=base, allow_self_signed=allow_self_signed)
@@ -425,6 +429,8 @@ class DatevService:
         # must surface as a clean verdict, NOT an unhandled exception across the JS bridge —
         # the local backup above is already written, so the user can still recover + save local.
         try:
+            # validate BEFORE the upload so a bad id never leaves an orphan file on the server
+            _ascii_id(sid, "structure_item_id")
             new_file_id = self._client.upload_document_file(edited_bytes)
             res = self._client.update_structure_item(doc_guid, sid, new_file_id,
                                                       revision_comment=comment)
@@ -519,6 +525,13 @@ class DatevService:
             receipt_date=document_date, fiscal_year=fiscal_year, fiscal_month=fiscal_month)
         try:
             created = self._client.create_document(payload)
+        except DatevMaybeCreated as e:
+            # timeout / transport failure / 5xx AFTER the request left: the document MAY exist.
+            # New key (not ``created``, which stays reserved for a known creation).
+            return {"ok": False, "maybe_created": True, "file_id": file_id,
+                    "http_status": e.status,
+                    "error": "Dokument wurde möglicherweise angelegt – in DATEV prüfen, "
+                             f"bevor erneut abgelegt wird (Beleg: {description})."}
         except DatevUnparseableResponse as e:
             if e.status is not None and 200 <= e.status < 300:
                 # POST /documents answered 2xx but the body is unusable: the document EXISTS.

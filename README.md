@@ -33,7 +33,14 @@ It is **never** read from the current working directory. (When pip-installed, "t
 package" is `site-packages`, a shared directory: set `DATEV_CONFIG_DIR` there. The frozen exe is the
 intended deployment.) An existing but unusable file (bad JSON / encoding, not an object) raises a
 `DatevError` naming the file; it does not fall back to the placeholder. UTF-8 BOM and UTF-16 BOM
-files are accepted.
+files are accepted. An empty / whitespace-only file counts as `{}` (logged); a dangling symlink, a
+pathologically nested file (`RecursionError`) and any other unusable file raise `DatevError`.
+`base_url` (file value and the host's `dms_base_url` override alike) goes through one policy,
+`datev.config.validate_base_url`: https only, no credentials, no control characters, valid port.
+`DatevService.connect` raises `DatevError` for an invalid one (never `ValueError`); the lenient
+`dms_base_url()` helper falls back to the placeholder instead. A settings override still beats a
+broken file, but then **nothing** of the file applies, including `verify_tls: false` (a self-signed
+non-default host then fails with a TLS error, the safe failure).
 The built-in default host `your-datev-server:58452` is a placeholder; set the real host in the config.
 
 ## Security notes
@@ -66,7 +73,18 @@ the evidence needed to diagnose checkout ownership on terminal servers. Treat th
 do not share it unredacted.
 
 A created-but-unlinked filing (`file_document` returns `ok: False, created: True, linked: False` with a
-`file_id`) means the document EXISTS in DATEV: callers must not file it again.
+`file_id`) means the document EXISTS in DATEV: callers must not file it again. `created` stays reserved
+for a known creation (the server answered 2xx).
+
+**Unknown outcome (`maybe_created`).** curl retries only GET/HEAD; a write is never re-sent. If
+`POST /documents` times out, fails in transport or answers 5xx, `file_document` returns
+`{"ok": False, "maybe_created": True, "file_id": ..., "error": "... möglicherweise angelegt – in DATEV
+prüfen ..."}` (the client raises `DatevMaybeCreated`). The document may exist: check in DATEV before
+filing again; there is no automatic retry. 4xx/3xx/401/license answers are plain `DatevError`s (nothing
+was created). A document id is accepted only as a GUID (body or `Location`), else the filing is
+"created, unlinked". An `error`/`error_description` is an error envelope only when truthy
+(`"error": null` is not), and a valid `id` wins. DATEV ids must be integers in 1..2**63-1; they are
+validated before the upload so a bad id leaves no orphan file.
 
 ## Trademark notice
 

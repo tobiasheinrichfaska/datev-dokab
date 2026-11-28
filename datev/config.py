@@ -63,9 +63,12 @@ def load_config(path=None):
                 logger.warning("[datev] config %s is empty - treated as {}", p)
                 return {}
             cfg = json.loads(text)
-        except FileNotFoundError:
+        except FileNotFoundError as e:
+            if p.is_symlink():          # a dangling symlink is an unusable file, not an absent one
+                logger.warning("[datev] config %s is a dangling symlink", p)
+                raise DatevError(f"{p.name} ist nicht lesbar ({p}): {e}") from e
             continue
-        except (OSError, ValueError) as e:      # JSONDecodeError/UnicodeDecodeError are ValueErrors
+        except (OSError, ValueError, RecursionError) as e:      # JSONDecodeError/UnicodeDecodeError are ValueErrors
             logger.warning("[datev] config %s unusable: %s", p, e)
             raise DatevError(f"{p.name} ist nicht lesbar ({p}): {e}") from e
         if not isinstance(cfg, dict):
@@ -93,6 +96,25 @@ def resolve_auth_mode(cfg):
     return "basic" if (cfg or {}).get("user") else "sso"
 
 
+def validate_base_url(raw):
+    """The ONE base_url policy (config file value AND settings override): a string, no control
+    characters (NUL, newline, DEL), plain https with a real host and a valid port, no ``user:pw@``.
+    Returns ``scheme://netloc`` or raises ``DatevError`` (urlparse's ValueError never escapes)."""
+    if not isinstance(raw, str) or not raw.strip():
+        raise DatevError(f"Ungültige DATEV-Adresse: {str(raw)[:60]!r}")
+    if any(ord(c) < 32 or ord(c) == 127 for c in raw):
+        raise DatevError("Ungültige DATEV-Adresse: enthält Steuerzeichen.")
+    try:
+        p = urlparse(raw)
+        host = p.hostname
+        p.port                           # raises ValueError on a bad/out-of-range port
+    except ValueError as e:
+        raise DatevError(f"Ungültige DATEV-Adresse {raw[:60]!r}: {e}") from e
+    if p.scheme != "https" or not host or "@" in p.netloc:
+        raise DatevError(f"Ungültige DATEV-Adresse {raw[:60]!r}: nur https ohne Zugangsdaten erlaubt.")
+    return f"{p.scheme}://{p.netloc}"
+
+
 def dms_base_url(cfg, default=DEFAULT_BASE + DMS_PATH):
     """The Dokumentenablage base, taking host+port from the config but **pinning the DMS
     path**. A ``datev.config.json`` often points ``base_url`` at the *accounting* API
@@ -102,12 +124,12 @@ def dms_base_url(cfg, default=DEFAULT_BASE + DMS_PATH):
     raw = (cfg or {}).get("base_url")
     if not raw or not isinstance(raw, str):
         return default
-    p = urlparse(raw)
-    # Only plain https with a real host: no other scheme (cleartext Negotiate, ftp/smb/file via
-    # curl) and no ``user:pw@`` userinfo that could disguise the real target (review H-2).
-    if p.scheme != "https" or not p.hostname or "@" in p.netloc:
+    # Only plain https with a real host (see validate_base_url; review H-2). This lenient helper
+    # falls back to ``default``; DatevService.connect validates strictly and fails instead.
+    try:
+        return validate_base_url(raw) + DMS_PATH
+    except DatevError:
         return default
-    return f"{p.scheme}://{p.netloc}{DMS_PATH}"
 
 
 def master_data_base_url(dms_base, default=DEFAULT_BASE + MASTER_DATA_PATH):

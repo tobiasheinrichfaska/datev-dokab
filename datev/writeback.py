@@ -13,14 +13,15 @@ import re
 _GUID_RE = re.compile(
     r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
-_NUM_ID_RE = re.compile(r"[0-9]+")  # an ASCII-numeric id string (int()-coercible by the client)
+_NUM_ID_RE = re.compile(r"[0-9]{1,19}")  # an ASCII-numeric id string (int()-coercible by the client)
+_MAX_ID = 2**63 - 1                      # DATEV ids are int64 and positive (keep == client.MAX_ID)
 
 
 def _is_int_id(value):
     """A DATEV id in its canonical in-process form: a real, non-bool int. ``file_id`` is always
     this — ``parse_checkout_path`` yields an int and ``upload_document_file`` coerces the server's
     string id to int — so anything else means a crafted/garbled provenance."""
-    return isinstance(value, int) and not isinstance(value, bool)
+    return isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= _MAX_ID
 
 
 def _is_int_or_num_str_id(value):
@@ -28,7 +29,8 @@ def _is_int_or_num_str_id(value):
     DATEVconnect returns for a structure-item id (e.g. '9085416'). The client does
     ``int(structure_item_id)`` before the PUT, so a non-numeric string (and bool) is rejected —
     it would crash that coercion and cannot be a real id."""
-    return _is_int_id(value) or (isinstance(value, str) and bool(_NUM_ID_RE.fullmatch(value)))
+    return _is_int_id(value) or (isinstance(value, str) and bool(_NUM_ID_RE.fullmatch(value))
+                                 and 1 <= int(value) <= _MAX_ID)
 
 
 def is_connected(provenance):

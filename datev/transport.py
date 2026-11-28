@@ -95,8 +95,12 @@ def build_curl_args(method, url, headers, allow_self_signed, out_path, body_path
     args = [curl, "-sS", "--proto", "=https", "--proto-redir", "=https",
             "--http1.1", "--negotiate", "-u", ":",
             "--connect-timeout", "15", "--max-time", "30",
-            "--retry", "1", "--retry-connrefused", "--retry-delay", "2",
             "--compressed", "-X", method, "-w", "%{http_code}", "-o", out_path]
+    if method.upper() in ("GET", "HEAD"):
+        # Only idempotent reads are retried: curl would re-POST a request that timed out or got a
+        # 5xx although the server may already have committed it (duplicate DATEV documents).
+        i = args.index("--compressed")
+        args[i:i] = ["--retry", "1", "--retry-connrefused", "--retry-delay", "2"]
     if header_path is not None:
         args += ["-D", header_path]     # dump response headers (Location carries a created id)
     if allow_self_signed:

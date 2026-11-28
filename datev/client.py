@@ -11,7 +11,9 @@ import re
 
 from .config import iam_base_url, master_data_base_url
 from .endpoints import ENDPOINTS, build_url
-from .types import DatevAuthError, DatevError, DatevLicenseError, DatevUnparseableResponse
+from .types import (DatevAuthError, DatevError, DatevLicenseError, DatevMaybeCreated,
+                    DatevUnparseableResponse)
+from .writeback import _GUID_RE
 
 _LICENSE_HINTS = ("lizenz", "license", "k0001928", "63218")
 
@@ -22,20 +24,32 @@ def _text(b):
     return b or ""
 
 
-_ASCII_INT = re.compile(r"[0-9]{1,18}")
+_ASCII_INT = re.compile(r"[0-9]{1,19}")
+MAX_ID = 2**63 - 1
 
 
 def _ascii_id(value, what):
-    """A DATEV numeric id as int: an int (never bool/float) or a pure-ASCII digit string of at
-    most 18 digits. Anything else (bool, float, fullwidth/superscript digits, whitespace, a
-    trailing newline, 5000 digits, containers) raises DatevError instead of being coerced."""
+    """A DATEV numeric id as int in 1..2**63-1: an int (never bool/float) or a pure-ASCII digit
+    string of at most 19 digits. Anything else (bool, float, 0/negative, > int64, fullwidth/
+    superscript digits, whitespace, a trailing newline, 5000 digits, containers) raises
+    DatevError instead of being coerced."""
+    number = None
     if isinstance(value, bool):
         pass
     elif isinstance(value, int):
-        return value
+        number = value
     elif isinstance(value, str) and _ASCII_INT.fullmatch(value):
-        return int(value)
+        number = int(value)
+    if number is not None and 1 <= number <= MAX_ID:
+        return number
     raise DatevError(f"Ungültige {what} vom/zum DATEV-Server: {str(value)[:40]!r}")
+
+
+def _is_error_envelope(parsed):
+    """THE rule for a DATEV error/license envelope delivered with a 2xx: a JSON object whose
+    ``error`` or ``error_description`` is truthy. ``"error": null`` (a present but empty field)
+    is not an error."""
+    return isinstance(parsed, dict) and bool(parsed.get("error_description") or parsed.get("error"))
 
 
 def _error_from_body(text, status, name):
@@ -94,8 +108,7 @@ class DatevConnectClient:
             except (ValueError, RecursionError):
                 return res
             # ``"error": null`` is a field that is present but empty, not an error
-            if isinstance(parsed, dict) and (parsed.get("error") is not None
-                                             or parsed.get("error_description") is not None):
+            if _is_error_envelope(parsed):
                 raise _error_from_body(text, res.status, name)
         return res
 
@@ -118,7 +131,7 @@ class DatevConnectClient:
         except (ValueError, RecursionError):
             raise DatevError(f"Ungültiges JSON von {name}", res.status, _text(res.body))
         # DATEVconnect can return a license/error envelope WITH a 2xx status.
-        if isinstance(parsed, dict) and ("error_description" in parsed or "error" in parsed):
+        if _is_error_envelope(parsed):
             raise _error_from_body(_text(res.body), res.status, name)
         return parsed
 
@@ -227,29 +240,44 @@ class DatevConnectClient:
     def create_document(self, payload):
         """POST a DocumentCreate body -> the created Document. The live server may answer 201 with
         an empty body and the new id only in the ``Location`` header, so we fall back to that
-        (and always surface the HTTP status) instead of returning a confusing empty result."""
+        (and always surface the HTTP status) instead of returning a confusing empty result.
+        A result carries ``id`` ONLY when it is a GUID. A timeout / transport failure / 5xx raises
+        ``DatevMaybeCreated`` (the request left; the document may exist). Never retried here."""
         body = json.dumps(payload).encode("utf-8")
-        res = self._send("documents_create", accept="application/json",
-                         body=body, content_type="application/json")
-        text = _text(res.body).strip()
+        try:
+            res = self._send("documents_create", accept="application/json",
+                             body=body, content_type="application/json")
+        except (DatevAuthError, DatevLicenseError):
+            raise                          # the server answered and said no
+        except DatevMaybeCreated:
+            raise
+        except DatevError as e:
+            if e.status is not None and e.status < 500:
+                raise                      # 3xx/4xx: the server refused, nothing was created
+            raise DatevMaybeCreated(str(e), e.status, e.body) from e
+        except Exception as e:             # raw transport error (OSError/timeout from urllib …)
+            raise DatevMaybeCreated(f"Verbindungsfehler bei documents_create: {e}") from e
+        text = _text(res.body).lstrip("\ufeff").strip()
         parsed = None
         if text:
             try:
                 parsed = json.loads(text)
             except (ValueError, RecursionError):
                 raise DatevUnparseableResponse("Ungültiges JSON von documents_create", res.status, text)
-            if isinstance(parsed, dict) and ("error_description" in parsed or "error" in parsed):
-                raise _error_from_body(text, res.status, "documents_create")
-        if isinstance(parsed, dict) and parsed.get("id"):
+        body_id = parsed.get("id") if isinstance(parsed, dict) else None
+        valid_body_id = isinstance(body_id, str) and bool(_GUID_RE.fullmatch(body_id))
+        if _is_error_envelope(parsed) and not valid_body_id:    # a valid id wins over an error field
+            raise _error_from_body(text, res.status, "documents_create")
+        if valid_body_id:
             parsed.setdefault("http_status", res.status)
             return parsed
-        # empty/idless body: recover the created id from Location (201 Created)
+        # no usable body id: recover the created id from Location (201 Created)
         loc = res.headers.get("location")
         result = {"http_status": res.status}
         if loc:
             result["location"] = loc
             last = loc.split("#", 1)[0].split("?", 1)[0].rstrip("/").split("/")[-1]
-            if last:                       # a query/fragment is not part of the id
+            if _GUID_RE.fullmatch(last):   # an id is a GUID, never "documents", a number or empty
                 result["id"] = last
         elif parsed is not None:
             result["body"] = parsed

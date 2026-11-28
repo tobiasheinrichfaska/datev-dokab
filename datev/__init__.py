@@ -16,6 +16,8 @@ from .types import (
     DatevError,
     DatevAuthError,
     DatevLicenseError,
+    DatevMaybeCreated,
+    DatevUnparseableResponse,
     program_keeps_revisions,
 )
 from .client import DatevConnectClient
@@ -25,6 +27,8 @@ __all__ = [
     "DatevError",
     "DatevAuthError",
     "DatevLicenseError",
+    "DatevMaybeCreated",
+    "DatevUnparseableResponse",
     "program_keeps_revisions",
     "DatevConnectClient",
 ]

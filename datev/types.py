@@ -44,6 +44,11 @@ class DatevUnparseableResponse(DatevError):
     status tells whether the server acted: for a 2xx the request may have taken effect."""
 
 
+class DatevMaybeCreated(DatevError):
+    """A POST that may have created a DATEV document failed AFTER the request left (timeout,
+    transport failure, 5xx): the outcome is unknown, the document may exist. Never retry blindly."""
+
+
 class DatevLicenseError(DatevError):
     """DATEVconnect reports a missing component license (e.g. Dokumentenmanagement,
     product 63218): auth worked but the feature is not licensed on this install."""
