@@ -40,6 +40,22 @@ The `pyproject.toml` version is bumped together with the release tag.
 - `inapp`: type guards for the checkout user / SID, `my_dms_id` only when SID-matched; a created but
   unlinked filing is reported as non-retryable (`ok: False`).
 
+### Fixed (audit round 6)
+- A deeply nested 4xx/5xx error body is a `DatevError` (was a raw `RecursionError`, which turned a 5xx on
+  the write-back `PUT` into `error` instead of `maybe_written`); error messages carry at most 500 characters
+  of the body.
+- `file_document` validates `domain_id` / `folder_id` / `register_id` before the upload (no orphan file);
+  `create_document` keeps a GUID from `Location` when the body is unparseable.
+- The write-back backup is written atomically and never truncates the previous backup; `writeback`
+  refuses empty `edited_bytes`.
+- Transport: trailers of a chunked answer no longer hide `Location`; HEAD uses `curl -I` and an empty
+  body; temp files are tracked from `mkstemp` on; the `-w` status accepts ASCII digits only; the
+  urllib transport closes the `HTTPError` it handles.
+- `DatevConfig.password` is not part of `repr()`; `build_url` rejects `.` / `..` path ids;
+  `resolve_client_guid` skips malformed client rows; `create_document` reports the real HTTP status
+  (a `http_status` key in the body no longer wins).
+- CI: `permissions: contents: read`, the suite runs with `-W error`; tests close their servers and files.
+
 ### Fixed
 - Transport: `mkstemp` fds are closed, temp files are always removed (also on Windows), urllib header
   keys are lower-case, urllib never follows redirects, a hung curl is killed without draining pipes.

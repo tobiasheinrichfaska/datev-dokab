@@ -46,7 +46,8 @@ The built-in default host `your-datev-server:58452` is a placeholder; set the re
 ## Security notes
 
 - The DATEV host must be **https only**, without credentials in the URL; other schemes are rejected
-  and fall back to the placeholder. curl runs with `--proto =https --proto-redir =https`.
+  (`DatevService.connect` raises `DatevError`; only the lenient `dms_base_url()` helper falls back to the
+  placeholder instead). curl runs with `--proto =https --proto-redir =https`.
 - The config is never taken from the CWD (a planted file next to a received document could redirect
   SSO traffic to an attacker host).
 - `curl.exe`/`whoami.exe` are invoked by absolute System32 path.
@@ -104,7 +105,23 @@ filing again; there is no automatic retry. 4xx/3xx/401/license answers are plain
 was created). A document id is accepted only as a GUID (body or `Location`), else the filing is
 "created, unlinked". An `error`/`error_description` is an error envelope only when truthy
 (`"error": null` is not), and a valid `id` wins. DATEV ids must be integers in 1..2**63-1; they are
-validated before the upload so a bad id leaves no orphan file.
+validated before the upload (server-returned file ids and the caller-supplied `domain_id` / `folder_id` /
+`register_id` alike) so a bad id leaves no orphan file. A valid `Location` still links a created document
+whose body is unparseable.
+
+**Orphan uploads.** `POST /document-files` and `POST /documents` / `PUT structure-item` are separate calls and
+DokAb has no rollback: if the upload succeeded and the following create or `PUT` fails, the uploaded file
+stays on the server unreferenced (the results carry `file_id` / `new_file_id` so a caller can report it).
+
+**Write-back backup.** `DatevService.writeback` writes the backup atomically (temp file in the same folder,
+fsync, `os.replace`): a failed refresh never truncates the previous backup of the same document. An empty
+`edited_bytes` is refused (verdict `error`). A `RecursionError` from a hostile, deeply nested error body is
+classified like any other `DatevError`; error messages carry at most 500 characters of the body (the full
+text stays in `DatevError.body`).
+
+**Diagnostics sink.** `datev._log.diag` is a no-op until the host installs a sink with
+`datev._log.set_diag(fn)` (`fn(msg: str) -> None`; `None` removes it); a failing sink is swallowed.
+`DatevConfig.password` is excluded from `repr()`.
 
 ## Trademark notice
 

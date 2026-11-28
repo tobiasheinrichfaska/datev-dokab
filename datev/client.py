@@ -282,7 +282,7 @@ class DatevConnectClient:
         if _is_error_envelope(parsed) and not valid_body_id:    # a valid id wins over an error field
             raise _error_from_body(text, res.status, "documents_create")
         if valid_body_id:
-            parsed.setdefault("http_status", res.status)
+            parsed["http_status"] = res.status    # OUR status, never a "http_status" the server put in the body
             return parsed
         # no usable body id: recover the created id from Location (201 Created)
         loc = res.headers.get("location")

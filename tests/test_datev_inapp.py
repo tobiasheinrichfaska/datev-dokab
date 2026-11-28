@@ -19,6 +19,11 @@ from datev.inapp import (
 GUID = "0a0a0a01-0000-4000-8000-000000000001"
 
 
+def _read(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
 class FakeClient:
     """Records calls; serves canned reads; lets a test mutate server state between calls."""
 
@@ -302,7 +307,7 @@ def test_writeback_ok_uploads_and_puts(tmp_path):
     assert res["provenance"]["file_id"] == 9001            # advances; sid stays stable
     assert res["provenance"]["structure_item_id"] == 9085409
     # the fetched server bytes were backed up locally before the overwrite
-    assert res["backup_path"] and open(res["backup_path"], "rb").read() == b"%PDF original opened bytes"
+    assert res["backup_path"] and _read(res["backup_path"]) == b"%PDF original opened bytes"
 
 
 def test_writeback_declined_does_not_write():
@@ -459,7 +464,7 @@ def test_writeback_put_error_after_upload_returns_error_verdict(tmp_path):
     assert not res["ok"] and res["verdict"] == "error"
     assert "PUT 409" in res["error"]
     assert client.uploaded == [b"%PDF edited"]      # upload happened before the PUT failed
-    assert res["backup_path"] and open(res["backup_path"], "rb").read()
+    assert res["backup_path"] and _read(res["backup_path"])
 
 
 def test_writeback_upload_error_returns_error_verdict_not_exception(tmp_path):
@@ -476,7 +481,7 @@ def test_writeback_upload_error_returns_error_verdict_not_exception(tmp_path):
     assert "network down" in res["error"]
     assert client.puts == []                       # nothing was PUT
     # the server bytes were still backed up locally before the failed upload
-    assert res["backup_path"] and open(res["backup_path"], "rb").read()
+    assert res["backup_path"] and _read(res["backup_path"])
 
 
 # --- file a NEW document (single + per split-part) -------------------------

@@ -149,6 +149,7 @@ def test_a_503_on_post_is_sent_exactly_once(tmp_path):
                         tmp_path)
     finally:
         srv.shutdown()
+        srv.server_close()
     status, appconnect, uploaded = parse_write_out(r.stdout)      # real curl's -w text
     assert status == 503 and len(hits) == 1
     assert appconnect > 0 and uploaded > 0
@@ -175,6 +176,7 @@ def test_a_503_on_get_is_still_retried(tmp_path):
             "GET", f"https://127.0.0.1:{srv.server_port}/x", {})
     finally:
         srv.shutdown()
+        srv.server_close()
     assert r.status == 200 and len(hits) == 2
 
 

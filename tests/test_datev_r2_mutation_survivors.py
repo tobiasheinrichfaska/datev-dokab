@@ -44,6 +44,7 @@ def test_urllib_http_error_response_headers_are_lowercase():
         res = make_urllib_transport()("GET", f"http://127.0.0.1:{srv.server_port}/x", {}, None)
     finally:
         srv.shutdown()
+        srv.server_close()
     assert res.status == 409 and res.body == b"conflict"
     assert res.headers.get("location") == "/documents/abc"
     assert all(k == k.lower() for k in res.headers)

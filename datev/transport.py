@@ -50,8 +50,11 @@ def make_urllib_transport(allow_self_signed=False, timeout=30):
         except urllib.error.HTTPError as e:
             # A 4xx/5xx is a normal response we want to inspect (license envelope, 401, …),
             # not an exception — hand the body back to the client for error mapping.
-            body_bytes = e.read() if hasattr(e, "read") else b""
-            headers_out = {k.lower(): v for k, v in e.headers.items()} if e.headers else {}
+            try:
+                body_bytes = e.read() if hasattr(e, "read") else b""
+                headers_out = {k.lower(): v for k, v in e.headers.items()} if e.headers else {}
+            finally:
+                e.close()      # an unclosed HTTPError is a ResourceWarning (its body is a temp file)
             return HttpResponse(e.code, headers_out, body_bytes or b"")
 
     return with_get_retry(transport)
