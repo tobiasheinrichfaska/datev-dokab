@@ -55,6 +55,10 @@ The `pyproject.toml` version is bumped together with the release tag.
   still verdict `locked` (the label is optional), and a non-string `feature` from `/info` is kept as unknown, so
   `status()` works.
 
+- The urllib transport maps `http.client.HTTPException` (`BadStatusLine`, `IncompleteRead`, ...) and
+  `ssl.SSLError` to `DatevError`, so GET/HEAD are retried once and a failed `POST /documents` is
+  `DatevMaybeCreated`, as documented. README: curl does not retry, `with_get_retry` does.
+
 ### Fixed (audit round 7)
 - Create inputs are validated before the upload: `domain_id` / `folder_id` / `register_id` must be integers in
   1..2**63-1 (a bool, float, 0, fullwidth digits or padded string is a `DatevError`), `client_guid` / `user_guid`

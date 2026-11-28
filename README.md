@@ -98,7 +98,7 @@ A created-but-unlinked filing (`file_document` returns `ok: False, created: True
 `file_id`) means the document EXISTS in DATEV: callers must not file it again. `created` stays reserved
 for a known creation (the server answered 2xx).
 
-**Unknown outcome (`maybe_created`).** curl retries only GET/HEAD; a write is never re-sent. If
+**Unknown outcome (`maybe_created`).** curl does not retry at all; the Python wrapper `with_get_retry` retries GET/HEAD once (curl and urllib transports alike, including `http.client` errors such as a bad status line or a truncated body); a write is never re-sent. If
 `POST /documents` times out, fails in transport or answers 5xx, `file_document` returns
 `{"ok": False, "maybe_created": True, "file_id": ..., "error": "... möglicherweise angelegt – in DATEV
 prüfen ..."}` (the client raises `DatevMaybeCreated`). The document may exist: check in DATEV before

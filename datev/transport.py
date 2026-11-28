@@ -8,6 +8,7 @@
     the standalone probe.
 Both tolerate DATEVconnect's self-signed localhost cert when asked. HTTP is injected, so
 the client stays testable; the curl ARG construction is a pure, tested helper."""
+import http.client
 import math
 import os
 import ssl
@@ -56,6 +57,11 @@ def make_urllib_transport(allow_self_signed=False, timeout=30):
             finally:
                 e.close()      # an unclosed HTTPError is a ResourceWarning (its body is a temp file)
             return HttpResponse(e.code, headers_out, body_bytes or b"")
+        except (http.client.HTTPException, ssl.SSLError) as e:
+            # BadStatusLine / IncompleteRead are HTTPException (NOT OSError), so they escaped both
+            # with_get_retry and create_document's DatevError handling; a DatevError is retried (GET/HEAD)
+            # and a failed POST /documents becomes DatevMaybeCreated.
+            raise DatevError(f"Transportfehler: {type(e).__name__}") from e
 
     return with_get_retry(transport)
 
@@ -177,8 +183,8 @@ _TRANSIENT = frozenset({408, 429, 500, 502, 503, 504})
 
 def with_get_retry(once, sleep=time.sleep, delay=2):
     """Wrap a transport: GET/HEAD are retried ONCE after ``delay`` s on a transient HTTP status
-    (408/429/500/502/503/504) or a transport failure (``DatevError`` from the curl transport, ``OSError``
-    from the urllib one). Every other method is sent exactly once
+    (408/429/500/502/503/504) or a transport failure (``DatevError`` from the curl transport and, for ``http.client`` errors, from the urllib one;
+    ``OSError`` from urllib). Every other method is sent exactly once
     (a POST that got a 5xx may already be committed). Deterministic, independent of curl's version."""
     def call(method, url, headers, body=None):
         if method.upper() not in ("GET", "HEAD"):
