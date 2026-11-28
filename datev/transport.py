@@ -58,14 +58,22 @@ def make_urllib_transport(allow_self_signed=False, timeout=30):
 
 
 def parse_header_dump(text):
-    """Last response block of a curl ``-D`` dump → a lowercased header dict (Negotiate makes
-    curl emit a 401 block then the final block; we want the final one's headers, e.g. Location)."""
+    """Final response of a curl ``-D`` dump → a lowercased header dict (Negotiate makes curl emit a
+    401 block then the final block; we want the final one's headers, e.g. Location). The final
+    response is the LAST block that starts with ``HTTP/`` plus every non-``HTTP/`` block after it:
+    those are the trailers of a chunked answer (curl dumps them as a separate blank-line block),
+    which must not replace the headers (Location!) that came before them."""
     blocks = [b for b in text.replace("\r\n", "\n").split("\n\n") if b.strip()]
+    start = max(len(blocks) - 1, 0)        # no status line anywhere: the last block, as before
+    for i, block in enumerate(blocks):
+        if block.lstrip().startswith("HTTP/"):
+            start = i
     out = {}
-    for line in (blocks[-1].splitlines() if blocks else []):
-        if ":" in line and not line.startswith("HTTP/"):
-            k, _, v = line.partition(":")
-            out[k.strip().lower()] = v.strip()
+    for block in blocks[start:]:
+        for line in block.splitlines():
+            if ":" in line and not line.startswith("HTTP/"):
+                k, _, v = line.partition(":")
+                out[k.strip().lower()] = v.strip()
     return out
 
 
@@ -102,7 +110,7 @@ def parse_write_out(text):
     unparseable number is ``None`` (callers must then stay conservative: "maybe sent")."""
     tokens = text.split()
     first = tokens[0] if tokens else ""
-    status = int(first) if len(first) == 3 and first.isdigit() else 0
+    status = int(first) if len(first) == 3 and first.isascii() and first.isdigit() else 0
     appconnect = _num(tokens[1]) if len(tokens) > 1 else None
     size_upload = _num(tokens[2]) if len(tokens) > 2 else None
     return status, appconnect, size_upload
@@ -122,10 +130,13 @@ def build_curl_args(method, url, headers, allow_self_signed, out_path, body_path
     if curl is None:
         curl = system32_exe("curl.exe")  # absolute path, never the CWD search (L9)
     # --proto/--proto-redir: https only, even if a URL or redirect says otherwise (review H-2).
+    # HEAD is ``-I`` (``-X HEAD`` makes curl wait for a body the server never sends -> rc 18);
+    # ``-I`` writes the headers into the ``-o`` file, which the transport discards for HEAD.
+    verb = ["-I"] if method.upper() == "HEAD" else ["-X", method]
     args = [curl, "-sS", "--proto", "=https", "--proto-redir", "=https",
             "--http1.1", "--negotiate", "-u", ":",
             "--connect-timeout", "15", "--max-time", "30",
-            "--compressed", "-X", method, "-w", WRITE_OUT, "-o", out_path]
+            "--compressed", *verb, "-w", WRITE_OUT, "-o", out_path]
     # No curl --retry: its HTTP-5xx rules differ per curl version (a 503 on GET was not retried by
     # the CI runners' curl) and it would re-POST a request that may already be committed
     # (duplicate DATEV documents). The one retry of idempotent reads is ``with_get_retry``.
@@ -185,11 +196,14 @@ def make_curl_sso_transport(allow_self_signed=False, timeout=40, curl=None):
     # re-drains its pipes after killing curl and can block forever if a handle survives; with
     # files there is nothing to drain, so a hung call is killed and surfaced cleanly. timeout (40)
     # > curl's --max-time (30) so curl normally self-reports first; this is the hard backstop.
-    def _mk(prefix):
+    def _mk(prefix, created):
         # mkstemp hands back an OPEN fd; close it right away (we only need the name — curl and
         # our own open() re-open it). Dropping the fd leaked 4 per request and, on Windows,
         # made os.remove fail with a sharing violation (temp files stayed in %TEMP%).
+        # The path is registered in ``created`` BEFORE the close, so an interrupt anywhere after
+        # mkstemp still gets the file removed by the caller's ``finally``.
         fd, path = tempfile.mkstemp(prefix=prefix)
+        created.append(path)
         os.close(fd)
         return path
 
@@ -199,12 +213,10 @@ def make_curl_sso_transport(allow_self_signed=False, timeout=40, curl=None):
             try:                                   # nothing has left yet: any failure is NotSent
                 paths = {}
                 for k in ("out", "hdr", "status", "err"):
-                    paths[k] = _mk(f"datevprobe_{k}_")
-                    created.append(paths[k])
+                    paths[k] = _mk(f"datevprobe_{k}_", created)
                 body_path = None
                 if body is not None:               # write the body to a re-readable file
-                    body_path = _mk("datevprobe_body_")
-                    created.append(body_path)
+                    body_path = _mk("datevprobe_body_", created)
                     with open(body_path, "wb") as bf:
                         bf.write(body)
                 args = build_curl_args(method, url, headers, allow_self_signed, paths["out"],
@@ -241,6 +253,8 @@ def make_curl_sso_transport(allow_self_signed=False, timeout=40, curl=None):
                     f.read().decode("ascii", "ignore"))
             with open(paths["out"], "rb") as f:
                 data = f.read()
+            if method.upper() == "HEAD":
+                data = b""                         # ``-I`` put the header block into the -o file
             with open(paths["hdr"], "r", encoding="utf-8", errors="replace") as f:
                 resp_headers = parse_header_dump(f.read())
             if status == 0:  # curl itself failed (no HTTP exchange) — surface its stderr
