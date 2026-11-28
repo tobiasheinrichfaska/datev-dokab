@@ -435,8 +435,9 @@ class DatevService:
         the just-fetched server bytes locally — the only undo on revision-less DokAb).
         If a requested backup cannot be written the verdict is ``backup_failed`` and NOTHING is
         written to DATEV. ``backup_dir=None``/``''`` means no backup is requested (the overwrite still
-        happens; the in-app host always passes a directory). An existing backup of the same document is
-        replaced by the next successful write-back.
+        happens; the in-app host always passes a directory). Each successful write-back adds its own
+        ``datev_backup_<doc>_<file_id>.pdf`` (the name carries the file id, which changes with every
+        write-back): the backups are the undo history and are never pruned here - that is the caller's job.
         Returns ``{ok, verdict, ...}``; any non-ok verdict means: do a filesystem save instead."""
         if not edited_bytes:       # never overwrite a DATEV document with an empty file
             return {"ok": False, "verdict": "error", "error": "Keine Daten zum Zurückschreiben."}

@@ -50,6 +50,8 @@ The `pyproject.toml` version is bumped together with the release tag.
   instead of a raw `TypeError`; an ownership check that fails on such an answer counts as "not mine"
   (`locked`). `with_get_retry` also retries an `OSError` (urllib transport), still GET/HEAD only. A bad
   `backup_dir` (NUL, non-string, bytes) is verdict `backup_failed`.
+- Docs: each write-back keeps its own backup (`datev_backup_<doc>_<file_id>.pdf`, the file id changes every
+  time); backups are the undo history and are not pruned by the library (the old "replaced" wording was wrong).
 
 ### Fixed (audit round 6)
 - A deeply nested 4xx/5xx error body is a `DatevError` (was a raw `RecursionError`, which turned a 5xx on

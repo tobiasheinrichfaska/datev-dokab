@@ -107,7 +107,9 @@ was created). A document id is accepted only as a GUID (body or `Location`), els
 "created, unlinked". An `error`/`error_description` is an error envelope only when truthy
 (`"error": null` is not), and a valid `id` wins. DATEV ids must be integers in 1..2**63-1; they are
 validated before the upload (server-returned file ids and the caller-supplied `domain_id` / `folder_id` /
-`register_id` alike) so a bad id leaves no orphan file. A valid `Location` still links a created document
+`register_id` alike) so a bad id leaves no orphan file. The same pre-upload check covers `client_guid` /
+`user_guid` (GUIDs), `document_date` (ISO `YYYY-MM-DD`, optionally with `THH:MM:SS`), `fiscal_year` (1..9999)
+and `fiscal_month` (1..12); an invalid value raises `DatevError` from `file_document` instead of being dropped. A valid `Location` still links a created document
 whose body is unparseable.
 
 **Orphan uploads.** `POST /document-files` and `POST /documents` / `PUT structure-item` are separate calls and
@@ -116,8 +118,12 @@ stays on the server unreferenced (the results carry `file_id` / `new_file_id` so
 
 **Write-back backup.** `DatevService.writeback` writes the backup atomically (temp file in the same folder,
 fsync, `os.replace`): a failed refresh never truncates the previous backup of the same document. If the
-backup cannot be written (any `OSError`, including the atomic path) the verdict is `backup_failed` and
-nothing is uploaded or `PUT`; `backup_dir=None`/`''` means no backup is requested. An empty
+backup cannot be written (an `OSError`, including the atomic path, or an unusable `backup_dir` such as a NUL
+or non-string value) the verdict is `backup_failed` and nothing is uploaded or `PUT`; `backup_dir=None`/`''`
+means no backup is requested. Every successful write-back keeps its own backup
+`datev_backup_<doc-guid>_<file_id>.pdf` (the file id changes with each write-back, so older backups are not
+replaced: they are the undo history of a revision-less DokAb). Nothing prunes them; deleting old ones is the
+caller's job. An empty
 `edited_bytes` is refused (verdict `error`). A `RecursionError` from a hostile, deeply nested error body is
 classified like any other `DatevError`; error messages carry at most 500 characters of the body (the full
 text stays in `DatevError.body`).
