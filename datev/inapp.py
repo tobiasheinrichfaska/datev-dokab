@@ -195,12 +195,20 @@ def _structure_items_list(structure_items):
     return [it for it in (items or []) if isinstance(it, dict) and it.get("id") is not None]
 
 
+def _same_id(a, b):
+    """Ids compare equal across the int / numeric-string representations DATEVconnect mixes
+    (``document_file_id`` is an int, other ids arrive as numeric strings)."""
+    if a is None or b is None or isinstance(a, bool) or isinstance(b, bool):
+        return False
+    return a == b or str(a).strip() == str(b).strip()
+
+
 def structure_item_id_for_file(structure_items, file_id):
     """The STABLE structure-item id whose ``document_file_id`` matches the checkout path's
     ``file_id`` — the durable PUT handle (``document_file_id`` changes per version, the
     structure-item id does not). Accepts the SCIM-ish envelope or a plain list. None if absent."""
     for it in _structure_items_list(structure_items):
-        if it.get("document_file_id") == file_id:
+        if _same_id(it.get("document_file_id"), file_id):
             return it["id"]
     return None
 
@@ -219,7 +227,7 @@ def resolve_structure_item(structure_items, path_file_id=None):
     chosen = None
     if path_file_id is not None:
         for it in items:
-            if it.get("document_file_id") == path_file_id:
+            if _same_id(it.get("document_file_id"), path_file_id):
                 chosen = it
                 break
     if chosen is None and len(items) == 1:
@@ -496,13 +504,19 @@ class DatevService:
             receipt_date=document_date, fiscal_year=fiscal_year, fiscal_month=fiscal_month)
         created = self._client.create_document(payload)
         new_guid = created.get("id")
+        if not new_guid:
+            # The upload + create went through, but the server named no document id (neither
+            # body nor Location): the document EXISTS yet cannot be linked — say so, never
+            # report a clean success with an empty doc_guid.
+            return {"ok": False, "created": True, "http_status": created.get("http_status"),
+                    "error": "Dokument angelegt, aber DATEV nannte keine Dokument-ID "
+                             "(Verknüpfung nicht möglich)."}
         sid = None
-        if new_guid:
-            try:
-                sid = structure_item_id_for_file(
-                    self._client.list_structure_items(new_guid), file_id)
-            except Exception:
-                sid = None
+        try:
+            sid = structure_item_id_for_file(
+                self._client.list_structure_items(new_guid), file_id)
+        except Exception:
+            sid = None
         prov = {"doc_guid": new_guid, "file_id": file_id, "structure_item_id": sid,
                 "correspondence_partner_guid": client_guid, "source_name": structure_name}
         return {"ok": True, "provenance": prov, "http_status": created.get("http_status")}

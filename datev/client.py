@@ -7,6 +7,7 @@ turns a Mandant number into the required ``correspondence_partner_guid``. HTTP i
 DatevAuthError (401) / DatevLicenseError (missing component license) / DatevError."""
 import base64
 import json
+import re
 
 from .config import iam_base_url, master_data_base_url
 from .endpoints import ENDPOINTS, build_url
@@ -29,6 +30,8 @@ def _error_from_body(text, status, name):
             desc = parsed.get("error_description") or parsed.get("error") or text
     except (ValueError, TypeError):
         pass
+    if not isinstance(desc, str):      # a hostile/odd server may send a dict/int here
+        desc = str(desc)
     if any(h in (desc or "").lower() for h in _LICENSE_HINTS):
         return DatevLicenseError(desc, status, text)
     return DatevError(desc or f"DATEV {name} fehlgeschlagen ({status})", status, text)
@@ -60,6 +63,22 @@ class DatevConnectClient:
                                  res.status, _text(res.body))
         if res.status >= 400:
             raise _error_from_body(_text(res.body), res.status, name)
+        if 300 <= res.status < 400:    # we never follow redirects; a 3xx is not a success
+            raise DatevError(f"DATEV {name}: unerwartete Weiterleitung ({res.status}).",
+                             res.status, _text(res.body))
+        return res
+
+    def _check_envelope(self, res, name):
+        """A license/error envelope can arrive WITH a 2xx status. For calls whose success body is
+        empty (204) or opaque, reject a JSON object carrying ``error``/``error_description``."""
+        text = _text(res.body).strip()
+        if text.startswith("{"):
+            try:
+                parsed = json.loads(text)
+            except ValueError:
+                return res
+            if isinstance(parsed, dict) and ("error_description" in parsed or "error" in parsed):
+                raise _error_from_body(text, res.status, name)
         return res
 
     def _send(self, name, params=None, query=None, accept="application/json",
@@ -162,7 +181,7 @@ class DatevConnectClient:
                              _text(res.body))
         # DATEV returns the id as a STRING, but DocumentCreate.structure_items[].document_file_id
         # is typed integer — sending the string leaves the file unbound (structure-less doc).
-        if isinstance(file_id, str) and file_id.strip().lstrip("-").isdigit():
+        if isinstance(file_id, str) and re.fullmatch(r"-?[0-9]+", file_id.strip()):
             file_id = int(file_id)
         return file_id
 
@@ -179,11 +198,13 @@ class DatevConnectClient:
         res = self._send("structure_item_update",
                          params={"id": doc_id, "sid": structure_item_id},
                          body=body, content_type="application/json")
+        self._check_envelope(res, "structure_item_update")
         return {"http_status": res.status, "raw_body": _text(res.body)}
 
     def delete_document(self, doc_id):
         """DELETE /documents/{id} — remove our test document (cleanup)."""
         res = self._send("documents_delete", params={"id": doc_id})
+        self._check_envelope(res, "documents_delete")
         return {"http_status": res.status, "raw_body": _text(res.body)}
 
     def create_document(self, payload):

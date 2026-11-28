@@ -40,7 +40,7 @@ def parse_checkout_path(path):
         if gi < 0 or not _GUID_RE.fullmatch(parts[gi]):
             continue
         stem = os.path.splitext(parts[gi + 1])[0]
-        if stem.isdigit():
+        if stem.isascii() and stem.isdigit():
             return {"doc_guid": parts[gi], "file_id": int(stem)}
     return {}
 
