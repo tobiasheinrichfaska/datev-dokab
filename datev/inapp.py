@@ -52,7 +52,11 @@ def pick_connection_user(users, my_sid=None):
             continue
         sid = ((u.get("linked_windows_identity") or {}).get("value")
                if isinstance(u.get("linked_windows_identity"), dict) else None)
+        if not isinstance(sid, str):
+            sid = None
         active = u.get("active", True)
+        if isinstance(active, str):          # "false"/"0"/"no" must not count as truthy
+            active = active.strip().lower() not in ("false", "0", "no", "")
         if u.get("is_deleted"):
             active = False
         parsed.append({"id": u.get("id"), "name": u.get("display_name") or u.get("name"),
@@ -114,7 +118,8 @@ def is_my_checkout(doc, *, my_machine, my_user, my_dms_id=None):
     m = re.search(r"\(([^)]+)\)", cc)
     sess_user = m.group(1).strip() if m else ""
     same_session_user = bool(my_user) and sess_user.lower() == str(my_user).lower()
-    cu = doc.get("checkout_user") or {}
+    cu = doc.get("checkout_user")
+    cu = cu if isinstance(cu, dict) else {}
     same_dms_user = (bool(my_dms_id) and cu.get("id") is not None
                      and str(cu.get("id")).strip().lower() == str(my_dms_id).strip().lower())
     return same_session_user or same_dms_user
@@ -538,18 +543,22 @@ class DatevService:
         match — from the host's field diagnostics."""
         my_machine, my_user = _local_identity()
         me_dms = pick_connection_user(self._safe_users(), self._my_sid) or {}
-        mine = is_my_checkout(doc, my_machine=my_machine, my_user=my_user,
-                              my_dms_id=me_dms.get("id"))
-        d = doc or {}
+        sid_match = (bool(me_dms.get("sid")) and bool(self._my_sid)
+                     and str(me_dms.get("sid")).lower() == str(self._my_sid).lower())
+        # The DMS id is an accept signal ONLY when the user was identified by SID. The
+        # first-active fallback is an arbitrary person (see pick_connection_user); treating their
+        # id as "me" would show someone else's checkout as my own.
+        my_dms_id = me_dms.get("id") if sid_match else None
+        mine = is_my_checkout(doc, my_machine=my_machine, my_user=my_user, my_dms_id=my_dms_id)
+        d = doc if isinstance(doc, dict) else {}
         cc = str(d.get("checkout_computer") or "")
         m = re.search(r"\(([^)]+)\)", cc)
         sess_user = m.group(1).strip() if m else ""
-        cu = d.get("checkout_user") or {}
+        cu = d.get("checkout_user")
+        cu = cu if isinstance(cu, dict) else {}
         same_session_user = bool(my_user) and sess_user.lower() == str(my_user).lower()
-        same_dms_user = (bool(me_dms.get("id")) and cu.get("id") is not None
-                         and str(cu.get("id")).strip().lower() == str(me_dms.get("id")).strip().lower())
-        sid_match = (bool(me_dms.get("sid")) and bool(self._my_sid)
-                     and str(me_dms.get("sid")).lower() == str(self._my_sid).lower())
+        same_dms_user = (bool(my_dms_id) and cu.get("id") is not None
+                         and str(cu.get("id")).strip().lower() == str(my_dms_id).strip().lower())
         diag("[datev] checkout ownership: mine=%s | CHECKOUT computer=%r session_user=%r "
              "user={name=%r id=%r is_deleted=%r} | ME computername=%r username=%r sid=%r "
              "conn_user={name=%r id=%r sid=%r via=%s} | same_session_user=%s same_dms_user=%s"
