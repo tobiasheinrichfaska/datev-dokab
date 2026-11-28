@@ -188,7 +188,11 @@ class DatevConnectClient:
         want = str(number).strip()
         data = self.list_clients()
         clients = data.get("clients", data) if isinstance(data, dict) else data
-        for c in (clients or []):
+        if not isinstance(clients, list):   # {"a": 1} / 5 / "abc": no usable rows
+            clients = []
+        for c in clients:
+            if not isinstance(c, dict):     # a malformed row is skipped, never an AttributeError
+                continue
             if str(c.get("number", "")).strip() == want:
                 guid = c.get("id")
                 if guid:

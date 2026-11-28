@@ -32,7 +32,10 @@ def build_url(base_url, path_template, params=None, query=None):
     base = base_url.rstrip("/")
     path = path_template
     for key, value in (params or {}).items():
-        path = path.replace("{" + key + "}", quote(str(value), safe=""))
+        text = str(value)
+        if text in (".", ".."):    # a dot segment is normalised away by curl/servers: /documents/..
+            raise ValueError(f"invalid path param {key!r}: {text!r}")
+        path = path.replace("{" + key + "}", quote(text, safe=""))
     if "{" in path:
         raise ValueError(f"missing path param in {path_template!r}")
     qs = urlencode({k: v for k, v in (query or {}).items() if v is not None})

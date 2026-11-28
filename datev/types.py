@@ -13,7 +13,7 @@ from typing import Callable, Optional
 class DatevConfig:
     base_url: str                       # e.g. https://localhost:58452/datev/api/dms/v2
     username: Optional[str] = None      # HTTP Basic UPN (user@domain); None ⇒ no Basic header
-    password: Optional[str] = None
+    password: Optional[str] = field(default=None, repr=False)   # never in repr()/str()/logs
     allow_self_signed: bool = False     # tolerate DATEVconnect's self-signed localhost cert
 
 
