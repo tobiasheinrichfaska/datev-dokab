@@ -404,6 +404,37 @@ def test_writeback_without_structure_item_refuses():
     assert client.puts == []
 
 
+@pytest.mark.parametrize("failing", ["replace", "fsync", "open"])
+def test_atomic_backup_failure_aborts_and_keeps_previous_backup(tmp_path, monkeypatch, failing):
+    # combination of the atomic backup (temp + fsync + os.replace) and the backup_failed abort:
+    # whichever step of the atomic write fails, nothing is uploaded/PUT and the previous backup of
+    # the same document is left intact.
+    import os
+    import datev.inapp as inapp
+    client, prov, baseline = _connected()
+    first = DatevService(client).writeback(prov, baseline, b"%PDF edited", backup_dir=str(tmp_path))
+    assert first["ok"] and first["backup_path"]
+    previous = _read(first["backup_path"])
+    assert previous
+    client2, prov2, baseline2 = _connected()
+
+    def boom(*a, **k):
+        raise OSError("disk full")
+
+    if failing == "replace":
+        monkeypatch.setattr(inapp.os, "replace", boom)
+    elif failing == "fsync":
+        monkeypatch.setattr(inapp.os, "fsync", boom)
+    else:
+        monkeypatch.setattr(inapp.os, "fdopen", boom)
+    res = DatevService(client2).writeback(prov2, baseline2, b"%PDF edited again",
+                                          backup_dir=str(tmp_path))
+    assert res["ok"] is False and res["verdict"] == "backup_failed"
+    assert client2.uploaded == [] and client2.puts == []
+    assert _read(first["backup_path"]) == previous                 # previous backup not truncated
+    assert [n for n in os.listdir(tmp_path) if n.endswith(".tmp")] == []   # no temp leftovers
+
+
 def test_writeback_backup_filename_is_path_safe(tmp_path):
     # defense-in-depth: a crafted provenance must never let the backup escape backup_dir
     # via path separators in doc_guid (the host also gates with valid_provenance upstream).
@@ -560,3 +591,16 @@ def test_status_reports_feature_and_revision_policy():
 
 def test_sha256_matches_hashlib():
     assert sha256(b"abc") == hashlib.sha256(b"abc").hexdigest()
+
+
+def test_writeback_backup_failure_aborts_before_any_write(tmp_path):
+    # a backup_dir that cannot be created (a regular file is in the way) must NOT be swallowed:
+    # without the local undo copy the revision-less DokAb overwrite is irreversible.
+    blocker = tmp_path / "blocker"
+    blocker.write_bytes(b"x")
+    client, prov, baseline = _connected()
+    res = DatevService(client).writeback(prov, baseline, b"%PDF edited",
+                                         backup_dir=str(blocker / "datev_backups"))
+    assert res["ok"] is False and res["verdict"] == "backup_failed"
+    assert "error" in res
+    assert client.uploaded == [] and client.puts == []   # nothing written to DATEV

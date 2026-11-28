@@ -78,6 +78,7 @@ The built-in default host `your-datev-server:58452` is a placeholder; set the re
 - Without a SID link between the Windows user and a DATEV user (common on terminal servers), the
   document `user` falls back to the first active DATEV user, and checkout ownership is decided by the
   Windows session user name only.
+- Verdict `backup_failed` (additive): nothing is written to DATEV when the local backup could not be written.
 - Vendor OpenAPI specs are vendor IP and are deliberately not part of this repository.
 
 ## Diagnostics and privacy
@@ -114,7 +115,9 @@ DokAb has no rollback: if the upload succeeded and the following create or `PUT`
 stays on the server unreferenced (the results carry `file_id` / `new_file_id` so a caller can report it).
 
 **Write-back backup.** `DatevService.writeback` writes the backup atomically (temp file in the same folder,
-fsync, `os.replace`): a failed refresh never truncates the previous backup of the same document. An empty
+fsync, `os.replace`): a failed refresh never truncates the previous backup of the same document. If the
+backup cannot be written (any `OSError`, including the atomic path) the verdict is `backup_failed` and
+nothing is uploaded or `PUT`; `backup_dir=None`/`''` means no backup is requested. An empty
 `edited_bytes` is refused (verdict `error`). A `RecursionError` from a hostile, deeply nested error body is
 classified like any other `DatevError`; error messages carry at most 500 characters of the body (the full
 text stays in `DatevError.body`).
