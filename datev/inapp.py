@@ -45,7 +45,12 @@ def _write_backup_atomic(path, data):
     directory = os.path.dirname(os.path.abspath(path))
     fd, tmp = tempfile.mkstemp(prefix=os.path.basename(path) + ".", suffix=".tmp", dir=directory)
     try:
-        with os.fdopen(fd, "wb") as f:
+        try:
+            f = os.fdopen(fd, "wb")
+        except BaseException:
+            os.close(fd)           # fdopen failed: the raw handle would otherwise block removal (Windows)
+            raise
+        with f:
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
