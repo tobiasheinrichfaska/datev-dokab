@@ -52,17 +52,23 @@ def _is_error_envelope(parsed):
     return isinstance(parsed, dict) and bool(parsed.get("error_description") or parsed.get("error"))
 
 
+_MAX_ERROR_TEXT = 500      # an error MESSAGE never carries more than this (the full body stays in .body)
+
+
 def _error_from_body(text, status, name):
     desc = text
     try:
         parsed = json.loads(text)
         if isinstance(parsed, dict):
             desc = parsed.get("error_description") or parsed.get("error") or text
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):    # deeply nested JSON: keep the raw text
         pass
     if not isinstance(desc, str):      # a hostile/odd server may send a dict/int here
         desc = str(desc)
-    if any(h in (desc or "").lower() for h in _LICENSE_HINTS):
+    licensed = any(h in (desc or "").lower() for h in _LICENSE_HINTS)
+    if len(desc) > _MAX_ERROR_TEXT:    # a 200 KB error page must not travel into UI/host messages
+        desc = desc[:_MAX_ERROR_TEXT] + "…"
+    if licensed:
         return DatevLicenseError(desc, status, text)
     return DatevError(desc or f"DATEV {name} fehlgeschlagen ({status})", status, text)
 

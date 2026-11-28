@@ -444,9 +444,10 @@ class DatevService:
             # unknown -> 'maybe_written'. NO automatic retry (DokAbRev/DMS would keep a 2nd
             # revision). A 4xx, 401, license error or a request that never left stays 'error'.
             status = getattr(e, "status", None)
-            # (DatevError, or a raw transport failure = OSError/TimeoutError; anything else is a
-            # programming error and stays 'error')
-            maybe = (isinstance(e, (DatevError, OSError))
+            # (DatevError, or a raw transport failure = OSError/TimeoutError, or a RecursionError
+            # from parsing a hostile error body; any other exception is a programming error and
+            # stays 'error')
+            maybe = (isinstance(e, (DatevError, OSError, RecursionError))
                      and not isinstance(e, (DatevNotSent, DatevAuthError, DatevLicenseError))
                      and (status is None or status >= 500))
             if maybe:
