@@ -17,6 +17,7 @@ from .types import (
     DatevAuthError,
     DatevLicenseError,
     DatevMaybeCreated,
+    DatevNotSent,
     DatevUnparseableResponse,
     program_keeps_revisions,
 )
@@ -28,6 +29,7 @@ __all__ = [
     "DatevAuthError",
     "DatevLicenseError",
     "DatevMaybeCreated",
+    "DatevNotSent",
     "DatevUnparseableResponse",
     "program_keeps_revisions",
     "DatevConnectClient",

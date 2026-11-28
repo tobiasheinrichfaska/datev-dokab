@@ -12,7 +12,7 @@ import re
 from .config import iam_base_url, master_data_base_url
 from .endpoints import ENDPOINTS, build_url
 from .types import (DatevAuthError, DatevError, DatevLicenseError, DatevMaybeCreated,
-                    DatevUnparseableResponse)
+                    DatevNotSent, DatevUnparseableResponse)
 from .writeback import _GUID_RE
 
 _LICENSE_HINTS = ("lizenz", "license", "k0001928", "63218")
@@ -249,8 +249,8 @@ class DatevConnectClient:
                              body=body, content_type="application/json")
         except (DatevAuthError, DatevLicenseError):
             raise                          # the server answered and said no
-        except DatevMaybeCreated:
-            raise
+        except (DatevMaybeCreated, DatevNotSent):
+            raise                          # NotSent: the request never left -> plain error
         except DatevError as e:
             if e.status is not None and e.status < 500:
                 raise                      # 3xx/4xx: the server refused, nothing was created

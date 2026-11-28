@@ -27,7 +27,8 @@ from datetime import datetime
 from ._log import diag, logger
 from .provenance import parse_checkout_path
 from .client import _ascii_id
-from .types import DatevError, DatevMaybeCreated, DatevUnparseableResponse, program_keeps_revisions
+from .types import (DatevAuthError, DatevError, DatevLicenseError, DatevMaybeCreated,
+                    DatevNotSent, DatevUnparseableResponse, program_keeps_revisions)
 from .writeback import CHECKED_OUT_SELF, LOCKED, OK, decide_save_back
 
 
@@ -432,9 +433,27 @@ class DatevService:
             # validate BEFORE the upload so a bad id never leaves an orphan file on the server
             _ascii_id(sid, "structure_item_id")
             new_file_id = self._client.upload_document_file(edited_bytes)
+        except Exception as e:
+            return {"ok": False, "verdict": "error", "error": str(e),
+                    "backup_path": backup_path}
+        try:
             res = self._client.update_structure_item(doc_guid, sid, new_file_id,
                                                       revision_comment=comment)
         except Exception as e:
+            # The PUT may have left and been applied (timeout / reset / 5xx): the outcome is
+            # unknown -> 'maybe_written'. NO automatic retry (DokAbRev/DMS would keep a 2nd
+            # revision). A 4xx, 401, license error or a request that never left stays 'error'.
+            status = getattr(e, "status", None)
+            # (DatevError, or a raw transport failure = OSError/TimeoutError; anything else is a
+            # programming error and stays 'error')
+            maybe = (isinstance(e, (DatevError, OSError))
+                     and not isinstance(e, (DatevNotSent, DatevAuthError, DatevLicenseError))
+                     and (status is None or status >= 500))
+            if maybe:
+                return {"ok": False, "verdict": "maybe_written",
+                        "error": "DATEV hat die Änderung möglicherweise erhalten – in DATEV prüfen",
+                        "detail": str(e), "backup_path": backup_path,
+                        "new_file_id": new_file_id}
             return {"ok": False, "verdict": "error", "error": str(e),
                     "backup_path": backup_path}
         new_prov = dict(provenance)

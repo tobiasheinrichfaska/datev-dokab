@@ -52,6 +52,15 @@ The built-in default host `your-datev-server:58452` is a placeholder; set the re
 - `curl.exe`/`whoami.exe` are invoked by absolute System32 path.
 - Write-back is guarded: any non-ok verdict writes nothing. DokAb keeps no revision, so an accepted
   write-back is a permanent overwrite (callers should back up first, as `DatevService` does).
+- Outcome contracts: `DatevNotSent` (a `DatevError`, status `None`) means the request never left
+  (connect refused, DNS, TLS handshake, `curl.exe` missing, temp-file error) - safe to retry, and
+  `create_document` re-raises it as a plain error. A failure after the request left (timeout, reset,
+  5xx) on `POST /documents` is `DatevMaybeCreated`. A `GET`/`HEAD` whose curl exit code is non-zero
+  despite an HTTP status (truncated body) raises `DatevError` and is retried once.
+- `DatevService.writeback` verdict `maybe_written` (`ok: False`, German text "DATEV hat die Änderung
+  möglicherweise erhalten – in DATEV prüfen"): the `PUT` failed with no status or a 5xx, so DATEV may
+  already hold the edit. It is **never retried automatically** (DokAbRev/DMS would keep a second
+  revision); the result carries `backup_path` and `new_file_id`. A 4xx/401/license/not-sent PUT stays `error`.
 - `-k` (self-signed TLS) trust is **all-or-nothing**: there is no pinning. It is enabled for loopback
   hosts, the built-in default host and any host with `verify_tls: false`; SSO (Negotiate) then runs
   over an unverified channel, so use it only on a trusted internal network.

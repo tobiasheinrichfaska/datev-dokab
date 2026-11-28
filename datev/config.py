@@ -3,6 +3,7 @@
 """Connection config:
 a ``datev.config.json`` next to the exe ({base_url, auth, user, password, verify_tls}),
 loopback-aware self-signed TLS, and auth-mode resolution."""
+import unicodedata
 import json
 import os
 import sys
@@ -104,6 +105,11 @@ def validate_base_url(raw):
         raise DatevError(f"Ungültige DATEV-Adresse: {str(raw)[:60]!r}")
     if any(ord(c) < 32 or ord(c) == 127 for c in raw):
         raise DatevError("Ungültige DATEV-Adresse: enthält Steuerzeichen.")
+    if any(c.isspace() or unicodedata.category(c) in ("Cc", "Cf", "Zs", "Zl", "Zp")
+           for c in raw):
+        raise DatevError("Ungültige DATEV-Adresse: enthält Leer-/unsichtbare Zeichen.")
+    if any(c in raw for c in "%\\;"):
+        raise DatevError("Ungültige DATEV-Adresse: enthält %, Backslash oder Semikolon.")
     try:
         p = urlparse(raw)
         host = p.hostname
@@ -112,6 +118,11 @@ def validate_base_url(raw):
         raise DatevError(f"Ungültige DATEV-Adresse {raw[:60]!r}: {e}") from e
     if p.scheme != "https" or not host or "@" in p.netloc:
         raise DatevError(f"Ungültige DATEV-Adresse {raw[:60]!r}: nur https ohne Zugangsdaten erlaubt.")
+    if not p.netloc.rsplit("@", 1)[-1].startswith("["):     # IPv6 literal: urlparse validated it
+        for label in host.split("."):
+            if (not label or label.startswith("-")
+                    or not all(c.isalnum() or c in "-_" for c in label)):
+                raise DatevError(f"Ungültige DATEV-Adresse {raw[:60]!r}: ungültiger Hostname.")
     return f"{p.scheme}://{p.netloc}"
 
 

@@ -16,7 +16,7 @@ import time
 import urllib.error
 import urllib.request
 
-from .types import DatevError, HttpResponse
+from .types import DatevError, DatevNotSent, HttpResponse
 
 # Hide the curl.exe console window on Windows — otherwise each SSO call flashes a window
 # in the windowed exe.
@@ -116,6 +116,11 @@ def build_curl_args(method, url, headers, allow_self_signed, out_path, body_path
     return args
 
 
+# curl exit codes that mean the request never (fully) left: unsupported protocol / init / bad URL /
+# could not resolve proxy|host / could not connect / TLS handshake / cert + SSL setup problems /
+# bad local cert / auth setup. 28 (timeout), 52, 55, 56, 18 and any other code stay "maybe sent".
+CURL_NOT_SENT = frozenset({1, 2, 3, 5, 6, 7, 35, 51, 53, 54, 58, 59, 60, 64, 66, 77, 80, 82, 83, 90, 91})
+
 _TRANSIENT = frozenset({408, 429, 500, 502, 503, 504})
 
 
@@ -154,21 +159,34 @@ def make_curl_sso_transport(allow_self_signed=False, timeout=40, curl=None):
     def transport(method, url, headers, body=None):
         created = []   # everything we create is tracked so ``finally`` removes whatever exists
         try:
-            paths = {}
-            for k in ("out", "hdr", "status", "err"):
-                paths[k] = _mk(f"datevprobe_{k}_")
-                created.append(paths[k])
-            body_path = None
-            if body is not None:                   # write the body to a re-readable file
-                body_path = _mk("datevprobe_body_")
-                created.append(body_path)
-                with open(body_path, "wb") as bf:
-                    bf.write(body)
-            args = build_curl_args(method, url, headers, allow_self_signed, paths["out"],
-                                   body_path, paths["hdr"], curl)
-            with open(paths["status"], "wb") as sf, open(paths["err"], "wb") as ef:
-                proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=sf, stderr=ef,
-                                        creationflags=_NO_WINDOW)
+            try:                                   # nothing has left yet: any failure is NotSent
+                paths = {}
+                for k in ("out", "hdr", "status", "err"):
+                    paths[k] = _mk(f"datevprobe_{k}_")
+                    created.append(paths[k])
+                body_path = None
+                if body is not None:               # write the body to a re-readable file
+                    body_path = _mk("datevprobe_body_")
+                    created.append(body_path)
+                    with open(body_path, "wb") as bf:
+                        bf.write(body)
+                args = build_curl_args(method, url, headers, allow_self_signed, paths["out"],
+                                       body_path, paths["hdr"], curl)
+                sf = open(paths["status"], "wb")
+                try:
+                    ef = open(paths["err"], "wb")
+                    try:
+                        proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=sf,
+                                                stderr=ef, creationflags=_NO_WINDOW)
+                    except BaseException:
+                        ef.close()
+                        raise
+                except BaseException:
+                    sf.close()
+                    raise
+            except OSError as e:                   # (a TypeError etc. is a caller bug: propagate)
+                raise DatevNotSent(f"Anfrage nicht gesendet: {e}") from e
+            with sf, ef:
                 try:
                     proc.wait(timeout=timeout)
                 except subprocess.TimeoutExpired:
@@ -180,6 +198,7 @@ def make_curl_sso_transport(allow_self_signed=False, timeout=40, curl=None):
                     proc.kill()
                     proc.wait()
                     raise
+            rc = proc.returncode
             with open(paths["status"], "rb") as f:
                 status_text = f.read().decode("ascii", "ignore").strip()[-3:]
             status = int(status_text) if status_text.isdigit() else 0
@@ -190,7 +209,14 @@ def make_curl_sso_transport(allow_self_signed=False, timeout=40, curl=None):
             if status == 0:  # curl itself failed (no HTTP exchange) — surface its stderr
                 with open(paths["err"], "rb") as f:
                     err = f.read().decode("utf-8", "replace").strip()
-                raise DatevError(f"SSO/curl fehlgeschlagen: {err or 'kein Statuscode (curl.exe vorhanden?)'}")
+                msg = f"SSO/curl fehlgeschlagen: {err or 'kein Statuscode (curl.exe vorhanden?)'}"
+                if rc in CURL_NOT_SENT:
+                    raise DatevNotSent(msg)    # never left: safe to retry / not "maybe created"
+                raise DatevError(msg)
+            if rc not in (0, None) and method.upper() in ("GET", "HEAD"):
+                # a read that ended abnormally (e.g. 18 partial file) must not look complete;
+                # DatevError (not NotSent) so with_get_retry heals it with its single retry.
+                raise DatevError(f"unvollständige Antwort (curl {rc})")
             return HttpResponse(status, resp_headers, data)
         finally:
             for p in created:

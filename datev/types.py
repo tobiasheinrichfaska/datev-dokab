@@ -49,6 +49,16 @@ class DatevMaybeCreated(DatevError):
     transport failure, 5xx): the outcome is unknown, the document may exist. Never retry blindly."""
 
 
+class DatevNotSent(DatevError):
+    """A request failed BEFORE it was sent (curl could not connect / resolve / complete the TLS
+    handshake, curl.exe missing, temp-file error). Nothing reached the server, so a retry is safe
+    and ``create_document`` re-raises it as a plain error (never ``DatevMaybeCreated``). Status is
+    always ``None``."""
+
+    def __init__(self, message: str, status: Optional[int] = None, body: Optional[str] = None):
+        super().__init__(message, None, body)
+
+
 class DatevLicenseError(DatevError):
     """DATEVconnect reports a missing component license (e.g. Dokumentenmanagement,
     product 63218): auth worked but the feature is not licensed on this install."""
