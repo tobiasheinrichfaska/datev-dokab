@@ -29,7 +29,11 @@ pip install -e .[dev] && pytest   # development
 `datev.config.json` (`base_url`, `auth`, `user`, `password`, `verify_tls`) is read **only next to
 the executable** when frozen, or from the folder named by the environment variable
 `DATEV_CONFIG_DIR` (source/dev runs), otherwise from the folder containing the `datev` package.
-It is **never** read from the current working directory.
+It is **never** read from the current working directory. (When pip-installed, "the folder containing the
+package" is `site-packages`, a shared directory: set `DATEV_CONFIG_DIR` there. The frozen exe is the
+intended deployment.) An existing but unusable file (bad JSON / encoding, not an object) raises a
+`DatevError` naming the file; it does not fall back to the placeholder. UTF-8 BOM and UTF-16 BOM
+files are accepted.
 The built-in default host `your-datev-server:58452` is a placeholder; set the real host in the config.
 
 ## Security notes
@@ -41,6 +45,16 @@ The built-in default host `your-datev-server:58452` is a placeholder; set the re
 - `curl.exe`/`whoami.exe` are invoked by absolute System32 path.
 - Write-back is guarded: any non-ok verdict writes nothing. DokAb keeps no revision, so an accepted
   write-back is a permanent overwrite (callers should back up first, as `DatevService` does).
+- `-k` (self-signed TLS) trust is **all-or-nothing**: there is no pinning. It is enabled for loopback
+  hosts, the built-in default host and any host with `verify_tls: false`; SSO (Negotiate) then runs
+  over an unverified channel, so use it only on a trusted internal network.
+- Response size is **not capped** (only curl's 30 s `--max-time` bounds a call); the DATEV server is
+  assumed to be trusted.
+- The `urllib` transport (`make_urllib_transport`, Basic auth) exists for the standalone probe only; it
+  does not follow redirects, but it does not enforce https either. The in-app path always uses curl.
+- Without a SID link between the Windows user and a DATEV user (common on terminal servers), the
+  document `user` falls back to the first active DATEV user, and checkout ownership is decided by the
+  Windows session user name only.
 - Vendor OpenAPI specs are vendor IP and are deliberately not part of this repository.
 
 ## Trademark notice
