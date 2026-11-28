@@ -337,7 +337,8 @@ class DatevService:
         Re-reads the server NOW, runs ``decide_save_back`` against the open-time baseline,
         and only on verdict ``ok`` performs upload + ``PUT structure-item`` (after backing up
         the just-fetched server bytes locally — the only undo on revision-less DokAb).
-        Returns ``{ok, verdict, ...}``; any non-ok verdict means: do a filesystem save instead."""
+        If a requested backup cannot be written the verdict is ``backup_failed`` and NOTHING is
+        written to DATEV. Returns ``{ok, verdict, ...}``; any non-ok verdict means: do a filesystem save instead."""
         doc_guid = provenance.get("doc_guid")
         file_id = provenance.get("file_id")
         sid = provenance.get("structure_item_id")
@@ -395,8 +396,11 @@ class DatevService:
                     backup_dir, f"datev_backup_{safe_guid}_{safe_fid}.pdf")
                 with open(backup_path, "wb") as f:
                     f.write(remote_bytes or b"")
-            except OSError:
-                backup_path = None
+            except OSError as e:
+                # No local undo copy => the (revision-less) overwrite would be irreversible:
+                # abort BEFORE anything is uploaded; the caller falls back to a local save.
+                logger.warning("[datev] writeback backup failed - aborting", exc_info=True)
+                return {"ok": False, "verdict": "backup_failed", "error": str(e)}
         # The guard has passed; the upload + PUT are the only steps that actually overwrite.
         # A mid-write network/HTTP/license error (or a non-int sid from a crafted provenance)
         # must surface as a clean verdict, NOT an unhandled exception across the JS bridge —

@@ -555,3 +555,16 @@ def test_status_reports_feature_and_revision_policy():
 
 def test_sha256_matches_hashlib():
     assert sha256(b"abc") == hashlib.sha256(b"abc").hexdigest()
+
+
+def test_writeback_backup_failure_aborts_before_any_write(tmp_path):
+    # a backup_dir that cannot be created (a regular file is in the way) must NOT be swallowed:
+    # without the local undo copy the revision-less DokAb overwrite is irreversible.
+    blocker = tmp_path / "blocker"
+    blocker.write_bytes(b"x")
+    client, prov, baseline = _connected()
+    res = DatevService(client).writeback(prov, baseline, b"%PDF edited",
+                                         backup_dir=str(blocker / "datev_backups"))
+    assert res["ok"] is False and res["verdict"] == "backup_failed"
+    assert "error" in res
+    assert client.uploaded == [] and client.puts == []   # nothing written to DATEV
