@@ -246,7 +246,9 @@ class DatevConnectClient:
     def create_document(self, payload):
         """POST a DocumentCreate body -> the created Document. The live server may answer 201 with
         an empty body and the new id only in the ``Location`` header, so we fall back to that
-        (and always surface the HTTP status) instead of returning a confusing empty result.
+        (and always surface the HTTP status) instead of returning a confusing empty result; that
+        also holds when the body is unparseable (a GUID in ``Location`` still names the document;
+        ``DatevUnparseableResponse`` only when no id can be found at all).
         A result carries ``id`` ONLY when it is a GUID. A timeout / transport failure / 5xx raises
         ``DatevMaybeCreated`` (the request left; the document may exist). Never retried here."""
         body = json.dumps(payload).encode("utf-8")
@@ -265,11 +267,12 @@ class DatevConnectClient:
             raise DatevMaybeCreated(f"Verbindungsfehler bei documents_create: {e}") from e
         text = _text(res.body).lstrip("\ufeff").strip()
         parsed = None
+        unparseable = False
         if text:
             try:
                 parsed = json.loads(text)
             except (ValueError, RecursionError):
-                raise DatevUnparseableResponse("Ungültiges JSON von documents_create", res.status, text)
+                unparseable = True         # not fatal yet: a GUID in Location still links it
         body_id = parsed.get("id") if isinstance(parsed, dict) else None
         valid_body_id = isinstance(body_id, str) and bool(_GUID_RE.fullmatch(body_id))
         if _is_error_envelope(parsed) and not valid_body_id:    # a valid id wins over an error field
@@ -287,4 +290,6 @@ class DatevConnectClient:
                 result["id"] = last
         elif parsed is not None:
             result["body"] = parsed
+        if unparseable and "id" not in result:
+            raise DatevUnparseableResponse("Ungültiges JSON von documents_create", res.status, text)
         return result

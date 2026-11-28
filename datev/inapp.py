@@ -537,6 +537,13 @@ class DatevService:
             if not user:
                 return {"ok": False, "error": "Kein gültiger DATEV-Benutzer gefunden."}
             user_guid = user["id"]
+        # Validate every caller-supplied id BEFORE the upload: a bad folder/register/domain id must
+        # not leave an orphan file on a revision-less server (the real file id is substituted below).
+        build_create_payload(
+            file_id=1, client_guid=client_guid, description=description, user_guid=user_guid,
+            domain_id=domain_id, folder_id=folder_id, register_id=register_id,
+            structure_name=structure_name, receipt_date=document_date,
+            fiscal_year=fiscal_year, fiscal_month=fiscal_month)
         file_id = self._client.upload_document_file(pdf_bytes)
         payload = build_create_payload(
             file_id=file_id, client_guid=client_guid, description=description,
