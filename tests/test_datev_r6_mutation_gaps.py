@@ -170,10 +170,17 @@ def _payload(**kw):
 def test_payload_optional_fields_zero_and_empty():
     p = _payload(folder_id=1, register_id=1)
     assert p["folder"] == {"id": 1} and p["register"] == {"id": 1}
-    with pytest.raises(DatevError):                                     # 0 is no DATEV id (1..2**63-1)
-        _payload(folder_id=0)
-    p = _payload(receipt_date="", fiscal_year="", fiscal_month=3)
+    # Round 8 (R8-8): 0 IS accepted for folder_id/register_id. Evidence level: NONE either way (the docs
+    # only show 177 / 461; neither "0 is a value" (round 6) nor "0 is no DATEV id" (round 7) is backed by a
+    # spec or a live answer). Only the CERTAINLY invalid is rejected (bool, float, negative, > int64,
+    # non-ASCII digits); the placements come from the server's own list, and a wrong 0 costs at worst a 400.
+    assert _payload(folder_id=0)["folder"] == {"id": 0}
+    assert _payload(register_id=0)["register"] == {"id": 0}
+    assert _payload(folder_id="0")["folder"] == {"id": 0}
+    p = _payload(receipt_date="", fiscal_year="", fiscal_month="")
     assert "receipt_date" not in p and "year" not in p and "month" not in p
+    with pytest.raises(DatevError):                                     # month without year (R8-5)
+        _payload(fiscal_year="", fiscal_month=3)
     p = _payload(fiscal_year=2024, fiscal_month="")
     assert p["year"] == 2024 and "month" not in p
     assert _payload()["structure_items"][0]["type"] == 1

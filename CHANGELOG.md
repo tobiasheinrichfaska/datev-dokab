@@ -40,6 +40,16 @@ The `pyproject.toml` version is bumped together with the release tag.
 - `inapp`: type guards for the checkout user / SID, `my_dms_id` only when SID-matched; a created but
   unlinked filing is reported as non-retryable (`ok: False`).
 
+### Fixed (audit round 8)
+- Create inputs are validated before any network call: `description` / `structure_name` must be non-empty
+  strings, `pdf_bytes` non-empty bytes-like, the payload's `file_id` a valid id; a month without a year is a
+  `DatevError` (it was dropped silently; the host UI blocks it already).
+- `folder_id` / `register_id` accept `0` again (round 7 had turned it into an error without evidence; neither
+  a spec nor a live answer says either way). Only the certainly invalid is rejected; domain, file and
+  structure-item ids stay 1..2**63-1.
+- The message for an invalid caller-supplied id names the German field ("Ungültige Angabe Ordner-ID")
+  instead of claiming the server sent it.
+
 ### Fixed (audit round 7)
 - Create inputs are validated before the upload: `domain_id` / `folder_id` / `register_id` must be integers in
   1..2**63-1 (a bool, float, 0, fullwidth digits or padded string is a `DatevError`), `client_guid` / `user_guid`

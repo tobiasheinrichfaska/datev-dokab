@@ -182,15 +182,24 @@ def build_create_payload(*, file_id, client_guid, description, user_guid, domain
     placement; ``receipt_date`` (Belegdatum, the document's own date); ``year``/``month`` (the
     Veranlagungszeitraum/-monat, ints). ``created`` sets the structure-item technical dates
     (default now)."""
-    when = created or _now_iso()
     # Everything caller-supplied is validated HERE, and file_document builds the payload once before
     # the upload, so a bad value is an error instead of an orphan file on a rollback-less server.
+    when = _checked_date(created) or _now_iso()
+    for what, text in (("Bezeichnung", description), ("Dateiname", structure_name)):
+        if not isinstance(text, str) or not text.strip():
+            raise DatevError(f"Ungültige Angabe {what}: {str(text)[:40]!r}")
+    file_no = _ascii_id(file_id, "document_file_id", label="Datei-ID")
     for what, guid in (("client_guid", client_guid), ("user_guid", user_guid)):
         if not isinstance(guid, str) or not _GUID_RE.fullmatch(guid):
             raise DatevError(f"Ungültige {what}: {str(guid)[:40]!r}")
-    domain = _ascii_id(domain_id, "domain_id")
-    folder = None if folder_id is None else _ascii_id(folder_id, "folder_id")
-    register = None if register_id is None else _ascii_id(register_id, "register_id")
+    domain = _ascii_id(domain_id, "domain_id", label="Domänen-ID")
+    # 0 is accepted for the placements (round 8, R8-8): no spec and no live answer say either way (the
+    # docs show 177 / 461 only), so only the CERTAINLY invalid is rejected; the ids come from the
+    # server's own placement list. Domain / file / structure ids keep >= 1 (1 is the documented domain).
+    folder = None if folder_id is None else _ascii_id(folder_id, "folder_id", minimum=0,
+                                                       label="Ordner-ID")
+    register = None if register_id is None else _ascii_id(register_id, "register_id", minimum=0,
+                                                           label="Register-ID")
     receipt = _checked_date(receipt_date)
     year, month = _checked_period(fiscal_year, fiscal_month)
     payload = {
@@ -203,7 +212,7 @@ def build_create_payload(*, file_id, client_guid, description, user_guid, domain
             "name": structure_name, "type": 1,
             "counter": 1, "parent_counter": 0,
             "creation_date": when, "last_modification_date": when,
-            "document_file_id": int(file_id),
+            "document_file_id": file_no,
         }],
     }
     if folder is not None:
@@ -214,8 +223,8 @@ def build_create_payload(*, file_id, client_guid, description, user_guid, domain
         payload["receipt_date"] = receipt  # DATEV "date of the receipt or the document"
     if year is not None:
         payload["year"] = year
-        if month is not None:
-            payload["month"] = month
+    if month is not None:          # _checked_period guarantees a year whenever there is a month
+        payload["month"] = month
     return payload
 
 
@@ -256,10 +265,13 @@ def _checked_int(value, what, low, high):
 def _checked_period(year, month):
     """The Veranlagungszeitraum: DATEV ``year`` (1..9999) and ``month`` (1..12), each ``None``/``''``
     when not given. An invalid value raises ``DatevError`` (filing without the year silently would be
-    a data error); a month without a year is meaningless on its own and is dropped."""
+    a data error), and so does a month without a year (meaningless on its own; it used to be dropped
+    silently, the host UI blocks that combination anyway)."""
     year = None if year in (None, "") else _checked_int(year, "Veranlagungsjahr", 1, 9999)
     month = None if month in (None, "") else _checked_int(month, "Veranlagungsmonat", 1, 12)
-    return year, (month if year is not None else None)
+    if month is not None and year is None:
+        raise DatevError("Veranlagungsmonat ohne Veranlagungsjahr")
+    return year, month
 
 
 def _structure_items_list(structure_items):
@@ -620,6 +632,8 @@ class DatevService:
         ``{ok, provenance}`` where provenance connects the working doc to the new document.
         ``user_guid`` defaults to the SID-matched connection user. ``document_date`` (ISO) sets
         the ``receipt_date`` (Belegdatum); ``fiscal_year``/``fiscal_month`` carry the Veranlagungszeitraum."""
+        if not isinstance(pdf_bytes, (bytes, bytearray, memoryview)) or not len(pdf_bytes):
+            raise DatevError("Ungültige Angabe Dateiinhalt: leer oder keine Bytes")
         if user_guid is None:
             user = pick_connection_user(self._safe_users(), self._my_sid)
             if not user:

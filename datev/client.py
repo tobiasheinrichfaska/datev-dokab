@@ -28,11 +28,13 @@ _ASCII_INT = re.compile(r"[0-9]{1,19}")
 MAX_ID = 2**63 - 1
 
 
-def _ascii_id(value, what):
-    """A DATEV numeric id as int in 1..2**63-1: an int (never bool/float) or a pure-ASCII digit
-    string of at most 19 digits. Anything else (bool, float, 0/negative, > int64, fullwidth/
-    superscript digits, whitespace, a trailing newline, 5000 digits, containers) raises
-    DatevError instead of being coerced."""
+def _ascii_id(value, what, minimum=1, label=None):
+    """A DATEV numeric id as int in ``minimum``..2**63-1 (``minimum`` is 1 unless a caller says
+    otherwise): an int (never bool/float) or a pure-ASCII digit string of at most 19 digits. Anything
+    else (bool, float, below ``minimum``, > int64, fullwidth/superscript digits, whitespace, a trailing
+    newline, 5000 digits, containers) raises DatevError instead of being coerced. ``label`` is the
+    German name of a CALLER-supplied field (its message must not claim the server sent it); without it
+    the id is one the server (or a checkout path) delivered."""
     number = None
     if isinstance(value, bool):
         pass
@@ -40,9 +42,11 @@ def _ascii_id(value, what):
         number = value
     elif isinstance(value, str) and _ASCII_INT.fullmatch(value):
         number = int(value)
-    if number is not None and 1 <= number <= MAX_ID:
+    if number is not None and minimum <= number <= MAX_ID:
         return number
-    raise DatevError(f"Ungültige {what} vom/zum DATEV-Server: {str(value)[:40]!r}")
+    if label:
+        raise DatevError(f"Ungültige Angabe {label}: {str(value)[:40]!r}")
+    raise DatevError(f"Ungültige {what} vom DATEV-Server: {str(value)[:40]!r}")
 
 
 def _is_error_envelope(parsed):

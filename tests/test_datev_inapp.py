@@ -8,6 +8,8 @@ import hashlib
 
 import pytest
 
+from datev.types import DatevError
+
 from datev.inapp import (
     DatevService,
     build_create_payload,
@@ -132,11 +134,11 @@ def test_build_create_payload_sets_veranlagung_year_and_month_and_receipt_date()
     assert p["structure_items"][0]["creation_date"] != "2025-03-14T00:00:00"
 
 
-def test_build_create_payload_year_without_month_is_valid_month_alone_dropped():
+def test_build_create_payload_year_without_month_is_valid_month_without_year_raises():
     p1 = build_create_payload(file_id=1, client_guid="0c0c0c0c-0000-4000-8000-00000000000c", description="d", user_guid="0b0b0b0b-0000-4000-8000-0000000000ee", fiscal_year=2024)
     assert p1["year"] == 2024 and "month" not in p1
-    p2 = build_create_payload(file_id=1, client_guid="0c0c0c0c-0000-4000-8000-00000000000c", description="d", user_guid="0b0b0b0b-0000-4000-8000-0000000000ee", fiscal_month=6)
-    assert "month" not in p2 and "year" not in p2          # a month with no year is meaningless
+    with pytest.raises(DatevError):                        # a month with no year is meaningless (R8-5)
+        build_create_payload(file_id=1, client_guid="0c0c0c0c-0000-4000-8000-00000000000c", description="d", user_guid="0b0b0b0b-0000-4000-8000-0000000000ee", fiscal_month=6)
 
 
 def test_service_list_clients_normalizes_and_sorts_and_drops_guidless():

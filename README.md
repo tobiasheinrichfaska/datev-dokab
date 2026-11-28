@@ -105,11 +105,16 @@ prüfen ..."}` (the client raises `DatevMaybeCreated`). The document may exist: 
 filing again; there is no automatic retry. 4xx/3xx/401/license answers are plain `DatevError`s (nothing
 was created). A document id is accepted only as a GUID (body or `Location`), else the filing is
 "created, unlinked". An `error`/`error_description` is an error envelope only when truthy
-(`"error": null` is not), and a valid `id` wins. DATEV ids must be integers in 1..2**63-1; they are
-validated before the upload (server-returned file ids and the caller-supplied `domain_id` / `folder_id` /
-`register_id` alike) so a bad id leaves no orphan file. The same pre-upload check covers `client_guid` /
-`user_guid` (GUIDs), `document_date` (ISO `YYYY-MM-DD`, optionally with `THH:MM:SS`), `fiscal_year` (1..9999)
-and `fiscal_month` (1..12); an invalid value raises `DatevError` from `file_document` instead of being dropped. A valid `Location` still links a created document
+(`"error": null` is not), and a valid `id` wins. DATEV ids must be integers in 1..2**63-1, with one
+exception: `folder_id` / `register_id` also accept `0` (no spec or live answer says either way, the docs
+only show 177 / 461; only the certainly invalid - bool, float, negative, > int64, non-ASCII digits - is
+rejected). Every caller-supplied input is validated before the upload, so a bad value leaves no orphan
+file: `domain_id` / `folder_id` / `register_id`, `client_guid` / `user_guid` (GUIDs), `description` and
+`structure_name` (non-empty strings), `pdf_bytes` (non-empty bytes-like), `document_date` (ISO
+`YYYY-MM-DD`, optionally with `THH:MM:SS`), `fiscal_year` (1..9999) and `fiscal_month` (1..12, only
+together with a year); an invalid value raises `DatevError` from `file_document` instead of being
+dropped. The file id the server returns for the upload cannot be checked before that upload; it is
+validated right after it, before the create. A valid `Location` still links a created document
 whose body is unparseable.
 
 **Orphan uploads.** `POST /document-files` and `POST /documents` / `PUT structure-item` are separate calls and

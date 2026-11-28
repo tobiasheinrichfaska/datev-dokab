@@ -24,12 +24,13 @@ def _svc():
     return client, DatevService(client)
 
 
-BAD_IDS = [0, -3, 2**63, 2**70, 1.9, True, False, "", " 5 ", "5\n", "١٢", "０５", "1e3", "-1",
+# 0 is NOT in this list for folder/register: round 8 (R8-8) accepts it, see test_datev_r8_validation.py.
+BAD_IDS = [-3, 2**63, 2**70, 1.9, True, False, "", " 5 ", "5\n", "١٢", "０５", "1e3", "-1",
            "9" * 20, [1], {"a": 1}]
 
 
-@pytest.mark.parametrize("name", ["domain_id", "folder_id", "register_id"])
-@pytest.mark.parametrize("bad", BAD_IDS)
+@pytest.mark.parametrize("name,bad", [(n, b) for n in ("folder_id", "register_id") for b in BAD_IDS]
+                         + [("domain_id", b) for b in [0, *BAD_IDS]])
 def test_bad_placement_ids_raise_before_the_upload(name, bad):
     client, svc = _svc()
     with pytest.raises(DatevError):
