@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from ._log import logger
-from .types import DatevError
+from .types import DatevError, shown
 
 CONFIG_NAME = "datev.config.json"
 DMS_PATH = "/datev/api/dms/v2"  # the Dokumentenablage API base path (spec: document management 2.3.1)
@@ -102,7 +102,7 @@ def validate_base_url(raw):
     characters (NUL, newline, DEL), plain https with a real host and a valid port, no ``user:pw@``.
     Returns ``scheme://netloc`` or raises ``DatevError`` (urlparse's ValueError never escapes)."""
     if not isinstance(raw, str) or not raw.strip():
-        raise DatevError(f"Ungültige DATEV-Adresse: {str(raw)[:60]!r}")
+        raise DatevError(f"Ungültige DATEV-Adresse: {shown(raw, 60)}")
     if any(ord(c) < 32 or ord(c) == 127 for c in raw):
         raise DatevError("Ungültige DATEV-Adresse: enthält Steuerzeichen.")
     if any(c.isspace() or unicodedata.category(c) in ("Cc", "Cf", "Zs", "Zl", "Zp")

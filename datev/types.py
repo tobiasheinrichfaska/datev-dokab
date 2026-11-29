@@ -69,3 +69,17 @@ def program_keeps_revisions(feature: Optional[str]) -> bool:
     (``GET /info`` → ``feature``). DokAB overwrites with no history; DokAbRev and DMS
     keep revisions. Decides whether 'update itself' is destructive on this install."""
     return (feature or "").strip().lower() in ("dokabrev", "dms")
+
+
+def shown(value, limit: int = 40) -> str:
+    """The text of an INVALID value as it goes into an error message: ``repr`` of its first ``limit``
+    characters. Never raises (R11-1): ``str()`` of an int with more than 4300 digits raises a raw
+    ``ValueError`` (``sys.int_info.default_max_str_digits``), and an object's own ``__str__`` may raise
+    anything, but a caller's bad value must always surface as a ``DatevError``."""
+    try:
+        text = str(value)[:limit]
+    except Exception:
+        kind = type(value).__name__
+        bits = value.bit_length() if isinstance(value, int) else None
+        text = f"<{kind} with {bits} bits>" if bits is not None else f"<{kind}>"
+    return repr(text)

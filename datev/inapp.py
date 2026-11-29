@@ -29,7 +29,7 @@ from ._log import diag, logger
 from .provenance import parse_checkout_path
 from .client import MAX_ID, _ascii_id
 from .types import (DatevAuthError, DatevError, DatevLicenseError, DatevMaybeCreated,
-                    DatevNotSent, DatevUnparseableResponse, program_keeps_revisions)
+                    DatevNotSent, DatevUnparseableResponse, program_keeps_revisions, shown)
 from .writeback import _GUID_RE, CHECKED_OUT_SELF, LOCKED, OK, decide_save_back
 
 
@@ -192,11 +192,11 @@ def build_create_payload(*, file_id, client_guid, description, user_guid, domain
     when = _checked_date(created) or _now_iso()
     for what, text in (("Bezeichnung", description), ("Dateiname", structure_name)):
         if not isinstance(text, str) or not text.strip():
-            raise DatevError(f"Ungültige Angabe {what}: {str(text)[:40]!r}")
+            raise DatevError(f"Ungültige Angabe {what}: {shown(text)}")
     file_no = _ascii_id(file_id, "document_file_id", label="Datei-ID")
     for what, guid in (("client_guid", client_guid), ("user_guid", user_guid)):
         if not isinstance(guid, str) or not _GUID_RE.fullmatch(guid):
-            raise DatevError(f"Ungültige {what}: {str(guid)[:40]!r}")
+            raise DatevError(f"Ungültige {what}: {shown(guid)}")
     domain = _ascii_id(domain_id, "domain_id", label="Domänen-ID")
     # 0 is accepted for the placements (round 8, R8-8): no spec and no live answer say either way (the
     # docs show 177 / 461 only), so only the CERTAINLY invalid is rejected; the ids come from the
@@ -253,7 +253,7 @@ def _checked_date(value):
             return value
         except ValueError:
             pass
-    raise DatevError(f"Ungültiges Belegdatum: {str(value)[:40]!r}")
+    raise DatevError(f"Ungültiges Belegdatum: {shown(value)}")
 
 
 def _checked_int(value, what, low, high):
@@ -266,7 +266,7 @@ def _checked_int(value, what, low, high):
     elif isinstance(value, str) and _YEAR_RE.fullmatch(value):
         number = int(value)
     if number is None or not low <= number <= high:
-        raise DatevError(f"Ungültige Angabe {what}: {str(value)[:40]!r}")
+        raise DatevError(f"Ungültige Angabe {what}: {shown(value)}")
     return number
 
 
@@ -441,7 +441,7 @@ class DatevService:
                     if 1 <= dfid <= MAX_ID:
                         prov["file_id"] = dfid  # the REAL server file id (path number may be a working copy)
                     else:   # 0 / negative / > int64: keep the (valid) path id, never persist garbage
-                        logger.warning("[datev] ignoring invalid server document_file_id %r", str(dfid)[:40])
+                        logger.warning("[datev] ignoring invalid server document_file_id %s", shown(dfid))
             diag(f"[datev] resolved: file_id={prov['file_id']!r} (path={file_id!r}) "
                  f"structure_item_id={prov['structure_item_id']!r}")
         except Exception:

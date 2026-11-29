@@ -12,7 +12,7 @@ import re
 from .config import iam_base_url, master_data_base_url
 from .endpoints import ENDPOINTS, build_url
 from .types import (DatevAuthError, DatevError, DatevLicenseError, DatevMaybeCreated,
-                    DatevNotSent, DatevUnparseableResponse)
+                    DatevNotSent, DatevUnparseableResponse, shown)
 from .writeback import _GUID_RE
 
 _LICENSE_STRONG = re.compile(r"\bk0001928\b|\bno licen[sc]e found\b", re.IGNORECASE)
@@ -46,8 +46,8 @@ def _ascii_id(value, what, minimum=1, label=None):
     if number is not None and minimum <= number <= MAX_ID:
         return number
     if label:
-        raise DatevError(f"Ungültige Angabe {label}: {str(value)[:40]!r}")
-    raise DatevError(f"Ungültige {what} vom DATEV-Server: {str(value)[:40]!r}")
+        raise DatevError(f"Ungültige Angabe {label}: {shown(value)}")
+    raise DatevError(f"Ungültige {what} vom DATEV-Server: {shown(value)}")
 
 
 def _is_error_envelope(parsed):
