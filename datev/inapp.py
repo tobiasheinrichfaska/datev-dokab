@@ -93,9 +93,10 @@ def pick_connection_user(users, my_sid=None):
         parsed.append({"id": u.get("id"), "name": u.get("display_name") or u.get("name"),
                        "sid": sid, "active": active})
     if my_sid:
-        for u in parsed:
-            if u["sid"] and u["sid"].lower() == str(my_sid).lower() and u["id"]:
-                return {"id": u["id"], "name": u["name"], "sid": u["sid"]}
+        matches = [u for u in parsed
+                   if u["sid"] and u["sid"].lower() == str(my_sid).lower() and u["id"]]
+        for u in [m for m in matches if m["active"]] + matches:
+            return {"id": u["id"], "name": u["name"], "sid": u["sid"]}
     for u in parsed:
         if u["active"] and u["id"]:
             return {"id": u["id"], "name": u["name"], "sid": u["sid"]}
@@ -398,11 +399,19 @@ class DatevService:
         # Surface WHERE we connected (base_url) + WHICH config file drove it, so the user can
         # see/diagnose the host instead of a hidden default (v3.10.0: "I can not see the path").
         from .config import basis_dir, CONFIG_NAME
-        cfg_path = str(basis_dir() / CONFIG_NAME)
-        return {"ok": True, "connected": self.feature is not None,
-                "feature": self.feature, "keeps_revisions": keeps,
-                "base_url": self._base_url, "config_path": cfg_path,
-                "config_present": (basis_dir() / CONFIG_NAME).is_file()}
+        cfg_path, cfg_present, cfg_error = None, False, None
+        try:
+            path = basis_dir() / CONFIG_NAME
+            cfg_path, cfg_present = str(path), path.is_file()
+        except DatevError as e:      # a bad DATEV_CONFIG_DIR is diagnosed, not raised
+            cfg_error = str(e)
+        out = {"ok": True, "connected": self.feature is not None,
+               "feature": self.feature, "keeps_revisions": keeps,
+               "base_url": self._base_url, "config_path": cfg_path,
+               "config_present": cfg_present}
+        if cfg_error:
+            out["config_error"] = cfg_error
+        return out
 
     # --- on open: capture provenance + baseline ----------------------------
     def capture_provenance(self, path, opened_bytes):
@@ -463,6 +472,8 @@ class DatevService:
         ``datev_backup_<doc>_<file_id>.pdf`` (the name carries the file id, which changes with every
         write-back): the backups are the undo history and are never pruned here - that is the caller's job.
         Returns ``{ok, verdict, ...}``; any non-ok verdict means: do a filesystem save instead."""
+        if not isinstance(edited_bytes, (bytes, bytearray, memoryview)):
+            return {"ok": False, "verdict": "error", "error": "Keine Daten zum Zurückschreiben."}
         if not edited_bytes:       # never overwrite a DATEV document with an empty file
             return {"ok": False, "verdict": "error", "error": "Keine Daten zum Zurückschreiben."}
         if not isinstance(provenance, dict) or not isinstance(baseline, dict):
@@ -477,7 +488,9 @@ class DatevService:
                 return {"ok": False, "verdict": "error",
                         "error": "Ungültige Dokument-Antwort des DATEV-Servers."}
             remote_change_dt = doc.get("change_date_time")
-            checked_out_now = bool(doc.get("checked_out"))
+            checked_out_now = bool(doc.get("checked_out")
+                                   or _text_of(doc.get("checkout_computer"))
+                                   or doc.get("checkout_user"))   # flag absent but a holder named: fail closed
         except Exception as e:
             return {"ok": False, "verdict": "error", "error": str(e)}
         # CHECKOUT STATE decides the path BEFORE any server overwrite is attempted: DATEV refuses an

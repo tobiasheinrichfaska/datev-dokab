@@ -4,6 +4,14 @@
 
 The `pyproject.toml` version is bumped together with the release tag.
 
+### Round 19
+- `DatevService.status()` no longer raises for a bad `DATEV_CONFIG_DIR`: `config_path` None, `config_present` False, `config_error` text.
+- `pick_connection_user`: the SID match prefers active, non-deleted users (falls back to any match).
+- `writeback`: a document with `checked_out` absent/None but a `checkout_user`/`checkout_computer` counts as checked out (fail closed).
+- `writeback`: `edited_bytes` that is not bytes/bytearray/memoryview is refused up front (`error`), before any server call.
+- `datev` logger carries a `NullHandler` (no last-resort stderr output).
+- curl `--max-time` is formatted as a plain decimal (never an exponent, never 0); the derived value is monotonic in `timeout` (20 <= timeout < 30 no longer drops below the 19.99 value).
+
 ### Added
 - Verdict `backup_failed` (`DatevService.writeback`): the local backup could not be written, so the
   server file is NOT overwritten.

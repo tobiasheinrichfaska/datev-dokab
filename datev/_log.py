@@ -12,6 +12,7 @@ import logging
 from typing import Callable, Optional
 
 logger = logging.getLogger("datev")
+logger.addHandler(logging.NullHandler())   # library: no last-resort stderr output
 
 _diag_hook: Optional[Callable[[str], None]] = None
 

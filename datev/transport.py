@@ -231,7 +231,7 @@ def build_curl_args(method, url, headers, allow_self_signed, out_path, body_path
             "-sS", "--proto", "=https", "--proto-redir", "=https",
             "--http1.1", "--negotiate", "-u", ":",
             "--globoff",      # (R16-2) no {a,b} / [1-3] expansion: one URL is one request
-            "--connect-timeout", "15", "--max-time", f"{max_time:g}",
+            "--connect-timeout", "15", "--max-time", _fmt_max_time(max_time),
             "--compressed", *verb, "-w", WRITE_OUT, "-o", out_path]
     # No curl --retry: its HTTP-5xx rules differ per curl version (a 503 on GET was not retried by
     # the CI runners' curl) and it would re-POST a request that may already be committed
@@ -292,6 +292,20 @@ def with_get_retry(once, sleep=time.sleep, delay=2):
 _CURL_ERR_MAX = 500
 
 
+def _curl_max_time(timeout):
+    """curl ``--max-time`` for a Python wait of ``timeout`` s: 75 % below 20 s, else ``timeout - 10``
+    but never below 15 (monotonic: a larger timeout never gives a smaller max_time)."""
+    if timeout >= 20:
+        return max(timeout - 10, 15)
+    return max(timeout * 0.75, 0.001)
+
+
+def _fmt_max_time(max_time):
+    """Plain decimal (no exponent), at most 3 decimals; never "0" (curl reads 0 as no limit)."""
+    text = f"{max_time:.3f}".rstrip("0").rstrip(".")
+    return text if text and float(text) > 0 else "0.001"
+
+
 def make_curl_sso_transport(allow_self_signed=False, timeout=40, curl=None):
     # Every curl stream goes to a FILE (status via -w, body via -o, headers via -D, stderr too),
     # so we never read through OS pipes. That matters on timeout: subprocess.run(capture_output)
@@ -299,7 +313,7 @@ def make_curl_sso_transport(allow_self_signed=False, timeout=40, curl=None):
     # files there is nothing to drain, so a hung call is killed and surfaced cleanly. timeout (40)
     # > curl's --max-time (30) so curl normally self-reports first; this is the hard backstop.
     # (T1) curl's --max-time is derived from ``timeout`` and stays below it (the Python wait is the backstop).
-    max_time = timeout - 10 if timeout >= 20 else max(timeout * 0.75, 0.001)
+    max_time = _curl_max_time(timeout)
 
     def _mk(prefix, created):
         # mkstemp hands back an OPEN fd; close it right away (we only need the name — curl and
