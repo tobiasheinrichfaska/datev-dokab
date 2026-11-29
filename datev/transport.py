@@ -19,7 +19,30 @@ import time
 import urllib.error
 import urllib.request
 
-from .types import DatevError, DatevNotSent, HttpResponse
+from .types import DatevError, DatevNotSent, DatevResponseTooLarge, HttpResponse, clean_text
+
+# Response size cap (R21-1): a hostile / man-in-the-middle server must not be able to fill memory or disk. Both
+# transports take ``max_response_bytes`` (default 256 MiB: far above any real document PDF, far below "disk full");
+# a body over the cap raises ``DatevResponseTooLarge`` (see ``datev.types``: status None, counts as "maybe sent"
+# for a write, never as "not sent"). curl: ``--max-filesize`` (only works when the server announces a length) AND a
+# ``getsize`` check of the ``-o`` temp file before it is read into memory. Residual risk (documented): a body
+# that is sent without a length or inflated by ``--compressed`` can occupy the temp directory up to the
+# ``--max-time`` (30 s) before the check runs; that is why document-file downloads (``Accept:
+# application/octet-stream``) are fetched WITHOUT ``--compressed`` (a PDF does not shrink anyway), which removes
+# the decompression-bomb case where the cap cannot bound the disk use. JSON calls keep ``--compressed``.
+DEFAULT_MAX_RESPONSE_BYTES = 256 * 1024 * 1024
+
+
+def _check_cap(max_response_bytes):
+    if (isinstance(max_response_bytes, bool) or not isinstance(max_response_bytes, int)
+            or max_response_bytes <= 0):
+        raise DatevError(f"Ungültiges max_response_bytes: {max_response_bytes!r} (ganze Zahl > 0 erwartet)")
+    return max_response_bytes
+
+
+def _too_large(cap):
+    return DatevResponseTooLarge(f"Antwort größer als {cap} Bytes - abgebrochen.")
+
 
 # Hide the curl.exe console window on Windows — otherwise each SSO call flashes a window
 # in the windowed exe.
@@ -40,7 +63,9 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def make_urllib_transport(allow_self_signed=False, timeout=30):
+def make_urllib_transport(allow_self_signed=False, timeout=30,
+                          max_response_bytes=DEFAULT_MAX_RESPONSE_BYTES):
+    cap = _check_cap(max_response_bytes)
     ctx = ssl.create_default_context()
     if allow_self_signed:
         ctx.check_hostname = False
@@ -60,13 +85,15 @@ def make_urllib_transport(allow_self_signed=False, timeout=30):
             with opener.open(req, timeout=timeout) as resp:
                 # lower-case keys, like the curl transport (the client looks up "location")
                 return HttpResponse(resp.status,
-                                    {k.lower(): v for k, v in resp.headers.items()}, resp.read())
+                                    {k.lower(): v for k, v in resp.headers.items()}, _read_capped(resp, cap))
+        except DatevResponseTooLarge:
+            raise
         except urllib.error.HTTPError as e:
             # A 4xx/5xx is a normal response we want to inspect (license envelope, 401, …),
             # not an exception — hand the body back to the client for error mapping.
             try:
                 try:
-                    body_bytes = e.read() if hasattr(e, "read") else b""
+                    body_bytes = _read_capped(e, cap) if hasattr(e, "read") else b""
                 except http.client.IncompleteRead as ir:
                     body_bytes = ir.partial          # the status is the answer; keep what arrived
                 except (http.client.HTTPException, OSError):
@@ -100,6 +127,13 @@ def make_urllib_transport(allow_self_signed=False, timeout=30):
     return checked
 
 
+def _read_capped(resp, cap):
+    data = resp.read(cap + 1)
+    if len(data) > cap:
+        raise _too_large(cap)
+    return data
+
+
 def parse_header_dump(text):
     """Final response of a curl ``-D`` dump → a lowercased header dict (Negotiate makes curl emit a
     401 block then the final block; we want the final one's headers, e.g. Location). The final
@@ -113,7 +147,7 @@ def parse_header_dump(text):
             start = i
     out = {}
     for block in blocks[start:]:
-        for line in block.splitlines():
+        for line in block.split("\n"):    # (R21-3) NOT splitlines(): it also splits on \x0b \x0c \x1c-\x1e \x85 U+2028/2029
             if ":" in line and not line.startswith("HTTP/"):
                 k, _, v = line.partition(":")
                 out[k.strip().lower()] = v.strip()
@@ -204,8 +238,16 @@ def parse_write_out(text):
     return status, appconnect, size_upload
 
 
+def _wants_raw(headers):
+    """A document-file download (``Accept: application/octet-stream``): fetched without ``--compressed`` (R21-1)."""
+    for k, v in (headers or {}).items():
+        if k.lower() == "accept" and isinstance(v, str) and v.strip().lower() == "application/octet-stream":
+            return True
+    return False
+
+
 def build_curl_args(method, url, headers, allow_self_signed, out_path, body_path=None,
-                    header_path=None, curl=None, max_time=30):
+                    header_path=None, curl=None, max_time=30, max_filesize=None):
     """Pure: the curl command line for one SSO request.
     ``--negotiate -u :`` authenticates as the current Windows user; ``--http1.1`` avoids the
     HTTP/2 framing errors that show up as ``http_code 000`` on large bodies (the big documents
@@ -232,7 +274,10 @@ def build_curl_args(method, url, headers, allow_self_signed, out_path, body_path
             "--http1.1", "--negotiate", "-u", ":",
             "--globoff",      # (R16-2) no {a,b} / [1-3] expansion: one URL is one request
             "--connect-timeout", "15", "--max-time", _fmt_max_time(max_time),
-            "--compressed", *verb, "-w", WRITE_OUT, "-o", out_path]
+            *([] if _wants_raw(headers) else ["--compressed"]),
+            *verb, "-w", WRITE_OUT, "-o", out_path]
+    if max_filesize is not None:
+        args += ["--max-filesize", str(_check_cap(max_filesize))]
     # No curl --retry: its HTTP-5xx rules differ per curl version (a 503 on GET was not retried by
     # the CI runners' curl) and it would re-POST a request that may already be committed
     # (duplicate DATEV documents). The one retry of idempotent reads is ``with_get_retry``.
@@ -280,6 +325,8 @@ def with_get_retry(once, sleep=time.sleep, delay=2):
             resp = once(method, url, headers, body)
             if resp.status not in _TRANSIENT:
                 return resp
+        except DatevResponseTooLarge:    # (R21-1) a hostile server would only repeat it
+            raise
         except _Refused:                 # (R17-3) a deterministic refusal fails the same way again: no 2 s wait
             raise
         except (DatevError, OSError):    # urllib raises URLError/ConnectionResetError (OSError)
@@ -306,7 +353,8 @@ def _fmt_max_time(max_time):
     return text if text and float(text) > 0 else "0.001"
 
 
-def make_curl_sso_transport(allow_self_signed=False, timeout=40, curl=None):
+def make_curl_sso_transport(allow_self_signed=False, timeout=40, curl=None,
+                            max_response_bytes=DEFAULT_MAX_RESPONSE_BYTES):
     # Every curl stream goes to a FILE (status via -w, body via -o, headers via -D, stderr too),
     # so we never read through OS pipes. That matters on timeout: subprocess.run(capture_output)
     # re-drains its pipes after killing curl and can block forever if a handle survives; with
@@ -318,6 +366,7 @@ def make_curl_sso_transport(allow_self_signed=False, timeout=40, curl=None):
         # (None would otherwise surface as a raw TypeError at construction; there is no "no timeout" mode)
         raise DatevError(f"Ungültiges timeout: {timeout!r} (Zahl > 0 erwartet)")
     max_time = _curl_max_time(timeout)
+    cap = _check_cap(max_response_bytes)
 
     def _mk(prefix, created):
         # mkstemp hands back an OPEN fd; close it right away (we only need the name — curl and
@@ -343,7 +392,8 @@ def make_curl_sso_transport(allow_self_signed=False, timeout=40, curl=None):
                     with open(body_path, "wb") as bf:
                         bf.write(body)
                 args = build_curl_args(method, url, headers, allow_self_signed, paths["out"],
-                                       body_path, paths["hdr"], curl, max_time=max_time)
+                                       body_path, paths["hdr"], curl, max_time=max_time,
+                                       max_filesize=cap)
                 sf = open(paths["status"], "wb")
                 try:
                     ef = open(paths["err"], "wb")
@@ -374,6 +424,10 @@ def make_curl_sso_transport(allow_self_signed=False, timeout=40, curl=None):
             with open(paths["status"], "rb") as f:
                 status, appconnect, size_upload = parse_write_out(
                     f.read().decode("ascii", "ignore"))
+            # (R21-1) size check BEFORE the read: curl exit 63 = --max-filesize hit; a body that came without a
+            # length (or grew past it) is caught here by the size of the temp file. The write (if any) has been sent.
+            if rc == 63 or os.path.getsize(paths["out"]) > cap:
+                raise _too_large(cap)
             with open(paths["out"], "rb") as f:
                 data = f.read()
             if method.upper() == "HEAD":
@@ -385,6 +439,7 @@ def make_curl_sso_transport(allow_self_signed=False, timeout=40, curl=None):
                     err = f.read().decode("utf-8", "replace").strip()
                 if len(err) > _CURL_ERR_MAX:       # (R13-I3) bounded: the text goes into the UI / log
                     err = err[:_CURL_ERR_MAX] + "…"
+                err = clean_text(err)              # (R21-2) stderr may quote server-controlled text
                 msg = f"SSO/curl fehlgeschlagen: {err or 'kein Statuscode (curl.exe vorhanden?)'}"
                 if rc in CURL_NOT_SENT or _never_sent(rc, appconnect, size_upload):
                     raise DatevNotSent(msg)    # never left: safe to retry / not "maybe created"

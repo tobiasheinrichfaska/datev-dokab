@@ -4,6 +4,13 @@
 
 The `pyproject.toml` version is bumped together with the release tag.
 
+### Round 21
+- Response size cap: `max_response_bytes` (default 256 MiB) on both transports; curl `--max-filesize` plus a `getsize` check of the `-o` file before reading; new `DatevResponseTooLarge` (status `None`, maybe-sent for writes, not retried). Document-file downloads (`Accept: application/octet-stream`) drop `--compressed`. Residual disk risk documented in the README.
+- `datev.types.clean_text`: control characters in server-derived text become visible escapes; applied to `_error_from_body`, curl stderr, `writeback` `error`/`detail`, `status()['config_error']`.
+- `parse_header_dump` splits on `\n` only; `create_document` returns `location` only when sane (no control chars/whitespace, <= 2048, relative or https); GUID extraction unchanged.
+- `writeback`: a `backup_dir` that is a symlink / reparse point is `backup_failed`.
+- Tests (`tests/test_datev_r21.py`): bad `sid` (`'abc'`, `'1e3'`, `True`) uploads nothing, `get_document` `{}` is `error`, `resolve_client_guid` skips a `True` number. Fixed a contradicting comment in `test_datev_inapp.py`; `capture_provenance` diag text no longer says "not connected"; README: stale checkout holder blocks write-back (fail closed) and how to clear it; urllib slowloris noted (probe only).
+
 ### Round 20
 - `checkout_label` / `is_my_checkout` work from `checkout_user` / `checkout_computer` without the `checked_out` flag; `writeback` with the flag absent/`None`/`False` but a holder named is `checked_out_self` (own) or `locked` (other, with `checkout_by`).
 - `writeback`: `comment` must be `str`/`None` (else `error` before any server call); empty remote bytes are `error`; a falsy `backup_dir` other than `None`/`''` is `backup_failed`.

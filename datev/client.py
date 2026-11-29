@@ -12,7 +12,8 @@ import re
 from .config import iam_base_url, master_data_base_url
 from .endpoints import ENDPOINTS, build_url
 from .types import (DatevAuthError, DatevError, DatevLicenseError, DatevMaybeCreated,
-                    DatevNotSent, DatevUnparseableResponse, shown)
+                    DatevNotSent, DatevResponseTooLarge, DatevUnparseableResponse, clean_text,
+                    shown)
 from .writeback import _GUID_RE
 
 _LICENSE_STRONG = re.compile(r"\bk0001928\b|\bno licen[sc]e found\b", re.IGNORECASE)
@@ -87,9 +88,30 @@ def _error_from_body(text, status, name):
     licensed = bool(pattern.search(desc or ""))
     if len(desc) > _MAX_ERROR_TEXT:    # a 200 KB error page must not travel into UI/host messages
         desc = desc[:_MAX_ERROR_TEXT] + "…"
+    desc = clean_text(desc)            # (R21-2) no control characters in the MESSAGE (the raw body stays in .body)
     if licensed:
         return DatevLicenseError(desc, status, text)
     return DatevError(desc or f"DATEV {name} fehlgeschlagen ({status})", status, text)
+
+
+_LOCATION_MAX = 2048
+_BAD_LOCATION = re.compile(r"[\x00-\x20\x7f-\x9f\u2028\u2029]")
+
+
+def _location_ok(loc):
+    """(R21-3) A ``Location`` header is returned to the caller only if it is a plain string without control
+    characters or whitespace, at most 2048 characters long, and either a relative reference (same origin by
+    definition) or an ``https`` URL with a host. ``http`` / ``ftp`` / ``file`` / ``javascript`` etc. are dropped."""
+    if not isinstance(loc, str) or not loc or len(loc) > _LOCATION_MAX or _BAD_LOCATION.search(loc):
+        return False
+    try:
+        from urllib.parse import urlsplit
+        parts = urlsplit(loc)
+        if not parts.scheme and not parts.netloc:
+            return True
+        return parts.scheme.lower() == "https" and bool(parts.hostname)
+    except ValueError:
+        return False
 
 
 class DatevConnectClient:
@@ -295,12 +317,14 @@ class DatevConnectClient:
             raise                          # the server answered and said no
         except (DatevMaybeCreated, DatevNotSent):
             raise                          # NotSent: the request never left -> plain error
+        except DatevResponseTooLarge as e:   # (R21-1) answered, but the body was over the cap: outcome unknown
+            raise DatevMaybeCreated(str(e), None, e.body) from e
         except DatevError as e:
             if e.status is not None and e.status < 500:
                 raise                      # 3xx/4xx: the server refused, nothing was created
             raise DatevMaybeCreated(str(e), e.status, e.body) from e
         except Exception as e:             # raw transport error (OSError/timeout from urllib …)
-            raise DatevMaybeCreated(f"Verbindungsfehler bei documents_create: {e}") from e
+            raise DatevMaybeCreated(f"Verbindungsfehler bei documents_create: {clean_text(e)}") from e
         text = _text(res.body).lstrip("\ufeff").strip()
         parsed = None
         unparseable = False
@@ -319,8 +343,9 @@ class DatevConnectClient:
         # no usable body id: recover the created id from Location (201 Created)
         loc = res.headers.get("location")
         result = {"http_status": res.status}
-        if loc:
-            result["location"] = loc
+        if loc and isinstance(loc, str) and len(loc) <= _LOCATION_MAX and not _BAD_LOCATION.search(loc):
+            if _location_ok(loc):    # (R21-3) only a sane Location is handed back
+                result["location"] = loc
             last = loc.split("#", 1)[0].split("?", 1)[0].rstrip("/").split("/")[-1]
             if _GUID_RE.fullmatch(last):   # an id is a GUID, never "documents", a number or empty
                 result["id"] = last

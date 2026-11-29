@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import stat
 import tempfile
 from datetime import date, datetime
 
@@ -29,7 +30,8 @@ from ._log import diag, logger
 from .provenance import parse_checkout_path
 from .client import MAX_ID, _ascii_id
 from .types import (DatevAuthError, DatevError, DatevLicenseError, DatevMaybeCreated,
-                    DatevNotSent, DatevUnparseableResponse, program_keeps_revisions, shown)
+                    DatevNotSent, DatevUnparseableResponse, clean_text, program_keeps_revisions,
+                    shown)
 from .writeback import _GUID_RE, CHECKED_OUT_SELF, LOCKED, OK, decide_save_back
 
 
@@ -61,6 +63,20 @@ def _write_backup_atomic(path, data):
         except OSError:
             pass
         raise
+
+
+def _refuse_link_dir(directory):
+    """(R21-4) A backup directory that is a symlink / junction / reparse point (its LAST component) is refused with
+    ``OSError`` (-> ``backup_failed``): the undo copy must land where the caller said, not wherever a planted link
+    points. A not-yet-existing directory and a normal directory pass. (Links in PARENT components are not
+    refused: legitimate setups such as a redirected profile folder or a mapped drive use them.)"""
+    try:
+        st = os.lstat(directory)
+    except FileNotFoundError:
+        return
+    if (stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & 0x400   # FILE_ATTRIBUTE_REPARSE_POINT
+            or os.path.islink(directory)):
+        raise OSError("Sicherungsordner ist ein Link - abgelehnt.")
 
 
 def _now_iso():
@@ -406,7 +422,7 @@ class DatevService:
             path = basis_dir() / CONFIG_NAME
             cfg_path, cfg_present = str(path), path.is_file()
         except DatevError as e:      # a bad DATEV_CONFIG_DIR is diagnosed, not raised
-            cfg_error = str(e)
+            cfg_error = clean_text(e)
         out = {"ok": True, "connected": self.feature is not None,
                "feature": self.feature, "keeps_revisions": keeps,
                "base_url": self._base_url, "config_path": cfg_path,
@@ -427,7 +443,7 @@ class DatevService:
             return None, None
         if not isinstance(opened_bytes, (bytes, bytearray, memoryview)) or not len(opened_bytes):
             # no (or non-bytes) baseline: an empty-content hash must never allow a write-back
-            diag("[datev] capture_provenance: no usable opened bytes - not connected")
+            diag("[datev] capture_provenance: opened bytes empty or not bytes - no provenance captured")
             return None, None
         doc_guid = parsed["doc_guid"]
         file_id = parsed.get("file_id")
@@ -500,7 +516,7 @@ class DatevService:
                                    or _text_of(doc.get("checkout_computer"))
                                    or doc.get("checkout_user"))   # flag absent but a holder named: fail closed
         except Exception as e:
-            return {"ok": False, "verdict": "error", "error": str(e)}
+            return {"ok": False, "verdict": "error", "error": clean_text(e)}
         # CHECKOUT STATE decides the path BEFORE any server overwrite is attempted: DATEV refuses an
         # API update_structure_item on a checked-out document ("The document can't be changed because
         # it is checked out" — confirmed live 2026-06-30). So:
@@ -530,7 +546,7 @@ class DatevService:
         try:
             remote_bytes = self._client.get_document_file(file_id)
         except Exception as e:
-            return {"ok": False, "verdict": "error", "error": str(e)}
+            return {"ok": False, "verdict": "error", "error": clean_text(e)}
         if not isinstance(remote_bytes, (bytes, bytearray, memoryview)) or not len(remote_bytes):
             return {"ok": False, "verdict": "error",
                     "error": "Leere Antwort des DATEV-Servers für die Datei."}
@@ -551,7 +567,7 @@ class DatevService:
         try:
             items = _structure_items_list(self._client.list_structure_items(doc_guid))
         except Exception as e:
-            return {"ok": False, "verdict": "error", "error": str(e)}
+            return {"ok": False, "verdict": "error", "error": clean_text(e)}
         item = next((it for it in items if _same_id(it.get("id"), sid)), None)
         if item is None or not _same_id(item.get("document_file_id"), file_id):
             return {"ok": False, "verdict": "file_changed"}
@@ -568,6 +584,7 @@ class DatevService:
                     backup_dir, f"datev_backup_{safe_guid}_{safe_fid}.pdf")
                 # (the path is built - and type-checked - BEFORE the directory is created, so a
                 # bytes/int/odd ``backup_dir`` fails without leaving a stray directory behind: R10-3)
+                _refuse_link_dir(backup_dir)
                 os.makedirs(backup_dir, exist_ok=True)
                 _write_backup_atomic(backup_path, remote_bytes or b"")
             except (OSError, ValueError, TypeError) as e:
@@ -575,7 +592,7 @@ class DatevService:
                 # No local undo copy => the (revision-less) overwrite would be irreversible:
                 # abort BEFORE anything is uploaded; the caller falls back to a local save.
                 logger.warning("[datev] writeback backup failed - aborting", exc_info=True)
-                return {"ok": False, "verdict": "backup_failed", "error": str(e)}
+                return {"ok": False, "verdict": "backup_failed", "error": clean_text(e)}
         # The guard has passed; the upload + PUT are the only steps that actually overwrite.
         # A mid-write network/HTTP/license error (or a non-int sid from a crafted provenance)
         # must surface as a clean verdict, NOT an unhandled exception across the JS bridge —
@@ -585,7 +602,7 @@ class DatevService:
             _ascii_id(sid, "structure_item_id")
             new_file_id = self._client.upload_document_file(edited_bytes)
         except Exception as e:
-            return {"ok": False, "verdict": "error", "error": str(e),
+            return {"ok": False, "verdict": "error", "error": clean_text(e),
                     "backup_path": backup_path}
         try:
             res = self._client.update_structure_item(doc_guid, sid, new_file_id,
@@ -604,9 +621,9 @@ class DatevService:
             if maybe:
                 return {"ok": False, "verdict": "maybe_written",
                         "error": "DATEV hat die Änderung möglicherweise erhalten – in DATEV prüfen",
-                        "detail": str(e), "backup_path": backup_path,
+                        "detail": clean_text(e), "backup_path": backup_path,
                         "new_file_id": new_file_id}
-            return {"ok": False, "verdict": "error", "error": str(e),
+            return {"ok": False, "verdict": "error", "error": clean_text(e),
                     "backup_path": backup_path}
         new_prov = dict(provenance)
         new_prov["file_id"] = new_file_id  # structure_item_id stays stable

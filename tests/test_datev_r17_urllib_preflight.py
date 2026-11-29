@@ -118,7 +118,7 @@ def test_legal_requests_still_pass_the_checks(monkeypatch):
         status = 200
         headers = {"X": "y"}
 
-        def read(self):
+        def read(self, n=-1):
             return b"ok"
 
         def __enter__(self):

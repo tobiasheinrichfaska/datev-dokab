@@ -5,6 +5,7 @@ errors, and the program-type helper. HTTP is injected so the client is unit-test
 without a live DATEVconnect."""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
@@ -59,6 +60,17 @@ class DatevNotSent(DatevError):
         super().__init__(message, None, body)
 
 
+class DatevResponseTooLarge(DatevError):
+    """A response body exceeded the transport's size cap (``max_response_bytes``). The request HAS left and the
+    server answered, so for a write this is "outcome unknown", exactly like a timeout: the status is always
+    ``None`` (never a 2xx that would read as "refused, nothing happened"), it is not a ``DatevNotSent``, and
+    ``create_document`` / ``writeback`` map it to ``maybe_created`` / ``maybe_written`` - a successful write is
+    never reported as "not sent". ``with_get_retry`` does not retry it (a hostile server would only repeat it)."""
+
+    def __init__(self, message: str, status: Optional[int] = None, body: Optional[str] = None):
+        super().__init__(message, None, body)
+
+
 class DatevLicenseError(DatevError):
     """DATEVconnect reports a missing component license (e.g. Dokumentenmanagement,
     product 63218): auth worked but the feature is not licensed on this install."""
@@ -86,3 +98,24 @@ def shown(value, limit: int = 40) -> str:
             bits = None
         text = f"<{kind} with {bits} bits>" if bits is not None else f"<{kind}>"
     return repr(text)
+
+
+_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+
+
+def clean_text(value) -> str:
+    """Server-derived text (``error_description``, curl stderr, ``str(exception)``) made safe to put into a message,
+    a UI or a log: every C0/C1 control character (incl. ESC, CR, LF, NUL, U+0085) and U+2028/2029 becomes a visible
+    ``\\xNN`` / ``\\uNNNN`` escape (a TAB becomes a space), so the text cannot forge log lines or terminal
+    sequences. Never raises; non-strings go through ``str()`` first."""
+    try:
+        text = value if isinstance(value, str) else str(value)
+    except Exception:
+        text = f"<{type(value).__name__}>"
+
+    def esc(m):
+        c = ord(m.group())
+        if c == 9:
+            return " "
+        return f"\\x{c:02x}" if c <= 0xff else f"\\u{c:04x}"
+    return _CONTROL.sub(esc, text)

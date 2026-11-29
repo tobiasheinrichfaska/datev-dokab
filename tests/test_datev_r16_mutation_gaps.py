@@ -99,7 +99,7 @@ def test_the_default_urllib_timeout_is_thirty_seconds(monkeypatch):
         status = 200
         headers = {}
 
-        def read(self):
+        def read(self, n=-1):
             return b""
 
         def __enter__(self):
