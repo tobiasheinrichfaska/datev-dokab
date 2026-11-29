@@ -40,6 +40,31 @@ The `pyproject.toml` version is bumped together with the release tag.
 - `inapp`: type guards for the checkout user / SID, `my_dms_id` only when SID-matched; a created but
   unlinked filing is reported as non-retryable (`ok: False`).
 
+### Fixed (audit round 16)
+- Header / request-line injection (R16-1): R15-F2 validated header NAMES only. A CR or LF in a header VALUE or in the
+  METHOD made curl send extra headers or split the request line (reproduced against a local TLS server), and a NUL made
+  `Popen` raise a raw `ValueError`. `build_curl_args` now refuses, as `DatevNotSent` with nothing echoed: a method that
+  is not letters only, a non-string header value or one with a control character (TAB stays legal), a URL with
+  whitespace or control characters, and a NUL / CR / LF in the output, body, header-dump or curl path. This corrects
+  the round-15 sentence that `-X` values "cannot be taken for options": that was true, but it did not cover request-line
+  injection.
+- curl URL globbing (R16-2): `--globoff` is passed, so `{a,b}` / `[1-3]` in a URL can no longer make curl send several
+  requests (a `POST` to `https://host/{a,b}/documents` went out twice; pinned with a real local TLS server that counts
+  requests, skipped where `curl` or `openssl` is missing).
+- urllib scheme (info I-3): `make_urllib_transport` (probe only) refuses every scheme except `http://` / `https://`
+  (`file://` read local files; also `ftp:`, `data:`) as `DatevNotSent`, before any I/O and outside the GET retry.
+- Documented (info I-1): `curl.exe` and `urllib` inherit `HTTPS_PROXY` / `https_proxy` from the environment, on purpose
+  (a terminal server may need a proxy; no `--noproxy`); see the README security notes.
+- Tests: the real survivors of the round-16 mutation run (175 fresh AST mutants, 39 survived) are pinned
+  (`tests/test_datev_r16_mutation_gaps.py`: default `domain_id`, `raw_body` key and PUT content type of
+  `update_structure_item`, `connect(settings=None)`, a `null` document body in `writeback`, the urllib default timeout,
+  `ftps` in the URL hint, an embedded IPv4 in a bracketed IPv6 host, the resolve-failed / users fallbacks); each was
+  shown to kill its mutation in a copy. Equivalent survivors (including `capture_provenance`'s `or {}`, whose
+  `except Exception: pass` yields the same baseline) are justified in that file's docstring. 1557 tests with `pikepdf`
+  installed (1469 before round 16 on a venv without it; the synthetic-PDF test skips there).
+- History note (info I-2): `8ece630`, `2100c25` and `3ba3f9f` are red on a cold bytecode cache under `-W error` (an
+  invalid `\;` escape in `tests/test_datev_r15_at_sign.py`, fixed in `64507b8`); a squash merge makes this moot.
+
 ### Fixed (audit round 15)
 - Credential accepted as host (R15-F1): `validate_base_url` only looked for an `@` inside `urlparse`'s netloc, so
   `https://hunter2#@dokab.example` (also `/@`, `?@`) was ACCEPTED as `https://hunter2` (the password became the DNS name,
