@@ -11,6 +11,7 @@ the client stays testable; the curl ARG construction is a pure, tested helper.""
 import http.client
 import math
 import os
+import re
 import ssl
 import subprocess
 import tempfile
@@ -109,6 +110,9 @@ def system32_exe(name: str) -> str:
 WRITE_OUT = "%{http_code} %{time_appconnect} %{size_upload}"
 
 
+_HEADER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")     # an RFC 7230 token, never starting with '@' / '-'
+
+
 def _num(token):
     """A finite, non-negative number from a write-out token, else None (never guess)."""
     try:
@@ -141,6 +145,14 @@ def build_curl_args(method, url, headers, allow_self_signed, out_path, body_path
     Negotiate sends an unauthenticated probe first and must **replay** the body on the
     authenticated retry — a streamed stdin body can't be rewound, so a POST/PUT would stall.
     We never forward an Authorization header — SSO does the auth."""
+    # (R15-F2) untrusted text must never become a curl OPTION or an '@file' read: the URL must be https:// (a leading
+    # '-' / '@' can't pass) and goes after ``--url``; a header NAME is a token (curl reads ``-H @file``). Nothing of the
+    # refused value is echoed.
+    if not isinstance(url, str) or not url.startswith("https://"):
+        raise DatevNotSent("Anfrage nicht gesendet: ungültige Adresse (nur https://).")
+    for key in (headers or {}):
+        if not isinstance(key, str) or not _HEADER_NAME.fullmatch(key):
+            raise DatevNotSent("Anfrage nicht gesendet: ungültiger Header-Name.")
     if curl is None:
         curl = system32_exe("curl.exe")  # absolute path, never the CWD search (L9)
     # --proto/--proto-redir: https only, even if a URL or redirect says otherwise (review H-2).
@@ -166,7 +178,7 @@ def build_curl_args(method, url, headers, allow_self_signed, out_path, body_path
         # Disable Expect:100-continue — DATEVconnect may not answer it, which stalls the POST
         # until curl's internal 1s fallback (and on some stacks longer); send the body straight.
         args += ["-H", "Expect:", "--data-binary", "@" + body_path]
-    args.append(url)
+    args += ["--url", url]
     return args
 
 
