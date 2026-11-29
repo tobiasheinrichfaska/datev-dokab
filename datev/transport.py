@@ -179,6 +179,7 @@ def build_curl_args(method, url, headers, allow_self_signed, out_path, body_path
     verb = ["-I"] if method.upper() == "HEAD" else ["-X", method]
     args = [curl, "-sS", "--proto", "=https", "--proto-redir", "=https",
             "--http1.1", "--negotiate", "-u", ":",
+            "--globoff",      # (R16-2) no {a,b} / [1-3] expansion: one URL is one request
             "--connect-timeout", "15", "--max-time", "30",
             "--compressed", *verb, "-w", WRITE_OUT, "-o", out_path]
     # No curl --retry: its HTTP-5xx rules differ per curl version (a 503 on GET was not retried by
