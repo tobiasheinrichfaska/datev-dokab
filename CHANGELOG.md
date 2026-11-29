@@ -16,7 +16,7 @@ The `pyproject.toml` version is bumped together with the release tag.
 - `file_document` result keys `created` + `linked: False` (created but unlinked: the document exists,
   never file again) and `maybe_created`.
 - `datev.config.validate_base_url`: the single `base_url` policy (https only, no credentials, no
-  control / format / space characters, no `%`, backslash or `;`, valid hostname labels and port;
+  control / format / space characters, no `%`, backslash or `;`, valid hostname labels (or, in brackets, a real IPv6 address) and port;
   one trailing dot of a fully-qualified name is accepted). Used by the config file and the settings
   override; `dms_base_url` falls back to the default for an invalid value.
 - `with_get_retry`: GET/HEAD are retried ONCE after 2 s on 408/429/500/502/503/504 or a transport
@@ -39,6 +39,32 @@ The `pyproject.toml` version is bumped together with the release tag.
   settings override beats a broken file.
 - `inapp`: type guards for the checkout user / SID, `my_dms_id` only when SID-matched; a created but
   unlinked filing is reported as non-retryable (`ok: False`).
+
+### Fixed (audit round 17)
+- urllib pre-flight (R17-1, probe-only transport): `make_urllib_transport` let `http.client`'s checks escape raw or as a
+  maybe-sent error. A space or non-ASCII character in the URL turned a never-sent `POST /documents` into
+  `DatevMaybeCreated` (and a `GET` was retried after 2 s), CR / LF in a header or the method raised a raw `ValueError`,
+  and a NUL in a header value was actually SENT (verified with a listener that counts connections). The pre-flight checks
+  are now one helper (`_validate_request`) shared with `build_curl_args`; urllib additionally requires an ASCII URL and
+  latin-1 header values. `http.client.InvalidURL` / `UnicodeEncodeError` (both raised before it connects) and a failed
+  `Request` construction map to `DatevNotSent`; every other error keeps its maybe-sent meaning (pinned: an
+  `IncompleteRead` still makes a `POST /documents` `DatevMaybeCreated`).
+- IPv6 literal (R17-2): `validate_base_url` accepted any `[v<hex>.<anything>]` (IPvFuture: `[vF.{a,b}]`, `[v1.-o]`,
+  `[v1."x]`), and `dms_base_url` pinned the DMS path onto it. The text in brackets must now parse as an IPv6 address
+  (zone ids stay refused by the `%` rule). Harmless before (`--globoff`, `--url`; curl answered rc 3), but the
+  "valid hostname" promise did not hold.
+- Retry (R17-3): a deterministic pre-flight refusal (`_Refused`, a `DatevNotSent` subclass) is no longer retried by
+  `with_get_retry` (a `GET` with a bad URL waited 2 s and failed the same way). A transient `DatevNotSent` (curl could
+  not connect) is still retried once.
+- Docs: the proxy note names `ALL_PROXY` / `all_proxy`, which curl also honours; the README states the urllib scope.
+- Tests: the real survivors of the round-17 mutation run (200 fresh AST mutants with new operators, 30 survived) are
+  pinned in `tests/test_datev_r17_mutation_gaps.py` (G1 IPv6 literal ending in `::`; G2 the trailing-dot branch of
+  `_safe_host`, a guard of the credentials hint; G3 the `sid` of the fallback user; G4 `is_my_checkout` of a non-dict; G5
+  the message of an error with an empty body; G6 a 2xx error envelope with leading whitespace must not pass as success; G7
+  `parse_header_dump` whitespace blocks; G8 a padded `active` string; G9 lower-case methods in the curl transport). Each
+  was shown to be killed by re-applying its mutation in a copy of the tree; the equivalent survivors are justified in that
+  file's docstring. New files: `test_datev_r17_urllib_preflight.py` (46), `test_datev_r17_ipv6_literal.py` (40),
+  `test_datev_r17_mutation_gaps.py` (48): 1691 tests on a venv with `pikepdf` (1557 before round 17).
 
 ### Fixed (audit round 16)
 - Header / request-line injection (R16-1): R15-F2 validated header NAMES only. A CR or LF in a header VALUE or in the

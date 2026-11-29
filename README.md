@@ -82,16 +82,18 @@ The built-in default host `your-datev-server:58452` is a placeholder; set the re
   assumed to be trusted.
 - The `urllib` transport (`make_urllib_transport`, Basic auth) exists for the standalone probe only; it
   does not follow redirects, but it does not enforce https either (plain `http://` is accepted; any other
-  scheme such as `file://`, `ftp://` or `data:` is refused as `DatevNotSent` before any I/O). The in-app
-  path always uses curl.
+  scheme such as `file://`, `ftp://` or `data:` is refused as `DatevNotSent` before any I/O). It applies the
+  same pre-flight checks as the curl transport (method, URL, header names and values; also an ASCII-only URL
+  and latin-1 header values, which is all `http.client` can encode), so an invalid request is `DatevNotSent`
+  and never `DatevMaybeCreated`. The in-app path always uses curl.
 - **Proxy environment variables are inherited, by design.** `curl.exe` honours `HTTPS_PROXY` / `https_proxy`
-  (and `NO_PROXY`) from the environment of the process, and `urllib` honours the same variables. A terminal
+  (also `ALL_PROXY` / `all_proxy`, and `NO_PROXY`) from the environment of the process, and `urllib` honours the same variables. A terminal
   server may require a proxy, so the transports do not pass `--noproxy '*'`. A proxy therefore sees the
   target host and, with `-k` / `verify_tls: false`, can man-in-the-middle the TLS session: keep these
   variables unset (or `NO_PROXY` including the DATEV host) unless a proxy is really intended.
 - `curl` is called with `--globoff`, so `{}` / `[]` in a URL are never expanded into several requests, and
   `build_curl_args` refuses control characters (CR, LF, NUL, ...) in the method, URL, header values and
-  file paths as `DatevNotSent`.
+  file paths as `DatevNotSent`. Such a refusal is deterministic: `with_get_retry` does not retry it.
 - Without a SID link between the Windows user and a DATEV user (common on terminal servers), the
   document `user` falls back to the first active DATEV user, and checkout ownership is decided by the
   Windows session user name only.
