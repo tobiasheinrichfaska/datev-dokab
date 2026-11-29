@@ -37,8 +37,11 @@ files are accepted. An empty / whitespace-only file counts as `{}` (logged); a d
 pathologically nested file (`RecursionError`) and any other unusable file raise `DatevError`.
 `base_url` (file value and the host's `dms_base_url` override alike) goes through one policy,
 `datev.config.validate_base_url`: https only, no credentials, no control characters, valid port.
-`DatevService.connect` raises `DatevError` for an invalid one (never `ValueError`); the lenient
-`dms_base_url()` helper falls back to the placeholder instead. A settings override still beats a
+`DatevService.connect` raises `DatevError` for an invalid one (never `ValueError`); only `null` / an absent
+key means "not configured", every other value (`false`, `0`, `""`, `[]`, ...) is an unusable one and fails the
+connect; the lenient `dms_base_url()` helper falls back to the placeholder instead. `verify_tls` is read
+as a strict JSON boolean: any other value is ignored (the host default applies), so `0` / `"false"` can
+never switch TLS verification off. A settings override still beats a
 broken file, but then **nothing** of the file applies, including `verify_tls: false` (a self-signed
 non-default host then fails with a TLS error, the safe failure).
 The built-in default host `your-datev-server:58452` is a placeholder; set the real host in the config.
@@ -60,7 +63,11 @@ The built-in default host `your-datev-server:58452` is a placeholder; set the re
   despite an HTTP status (truncated body) raises `DatevError` and is retried once. A curl timeout
   (exit 28) that happened before the TLS handshake completed (connect phase; `-w` reports
   `time_appconnect` 0 and nothing uploaded) is also `DatevNotSent`; a timeout after the connect stays
-  a maybe-sent `DatevError`.
+  a maybe-sent `DatevError`. With `--negotiate` curl first sends an unauthenticated probe (401) and
+  `-w %{http_code}` keeps that status when the authenticated second leg then stalls or resets: a
+  `POST`/`PUT` that ended with an abnormal curl exit (non-zero, also a signal) and status 401/407 is
+  therefore a maybe-sent `DatevError` (`maybe_created` / `maybe_written`), never a `DatevAuthError`; a
+  clean exit with 401 is still `DatevAuthError`, and any other status with an abnormal exit is a response.
 - `DatevUnparseableResponse` (a `DatevError`, exported in `__all__`) means the server answered but the
   body could not be read (truncated or not JSON). `create_document` maps it to a created-but-unlinked
   filing, see the result keys below.

@@ -40,6 +40,26 @@ The `pyproject.toml` version is bumped together with the release tag.
 - `inapp`: type guards for the checkout user / SID, `my_dms_id` only when SID-matched; a created but
   unlinked filing is reported as non-retryable (`ok: False`).
 
+### Fixed (audit round 11)
+- Invalid caller values (R11-1): an int with more than 4300 digits, or an object whose `__str__` raises, in a
+  create field, a GUID, a date, the description or a `base_url` is a `DatevError` again; the raw `ValueError`
+  came from `str()` inside the error message (`types.shown()` builds that text without ever raising).
+- Config (R11-3): a `base_url` in `datev.config.json` that is present but not `null` (`false`, `0`, `""`,
+  `[]`, ...) fails `DatevService.connect` with `DatevError` instead of silently using the placeholder host.
+- Contract edges (R11-5): `writeback` with a non-dict provenance/baseline returns verdict `error` and writes
+  nothing; `is_loopback` / `self_signed_allowed` answer `False` for a non-string instead of raising.
+- README (R11-4): the stale 401/407 rule of round 10 is documented, and `verify_tls` is documented as a strict
+  JSON boolean (any other value is ignored, so it can never disable TLS verification).
+- Tests (R11-2): the 36 real mutation survivors of the round-11 run (225 fresh mutants, 57 survived) are
+  pinned, one test each and every one shown to kill its mutation in a copy. Nine are policy/safety pins: a
+  lookalike of the default host gets no `-k`; a non-bool `verify_tls` never disables TLS verification; an
+  `authorization` header is dropped in any case; `decide_save_back` with `user_confirmed=None` declines and a
+  truthy `checked_out_by_other_now` locks; non-ASCII digits are no provenance id; `connect()` passes the
+  self-signed policy to transport and config; Basic auth uses standard (not URL-safe) base64; `%`, backslash
+  and `;` in `base_url` are refused. The 21 equivalent survivors are justified in
+  `tests/test_datev_r11_mutation_gaps.py`. 1251 tests (1079 before round 11).
+- Accepted, not changed: `https://h:0080` is accepted as written (curl reads it as port 80, harmless).
+
 ### Fixed (audit round 10)
 - curl transport (R10-1): with `--negotiate` curl sends an unauthenticated probe (401) first and `-w %{http_code}`
   keeps that status when the authenticated second leg then stalls or resets. A `POST`/`PUT` that ended with an
