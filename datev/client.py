@@ -14,7 +14,7 @@ from .endpoints import ENDPOINTS, build_url
 from .types import (DatevAuthError, DatevError, DatevLicenseError, DatevMaybeCreated,
                     DatevNotSent, DatevResponseTooLarge, DatevUnparseableResponse, clean_text,
                     shown)
-from .writeback import _GUID_RE
+from .types import GUID_RE as _GUID_RE, NUM_ID_RE as _ASCII_INT   # one definition each (R23-4)
 
 _LICENSE_STRONG = re.compile(r"\bk0001928\b|\bno licen[sc]e found\b", re.IGNORECASE)
 _LICENSE_RE = re.compile(r"\b(?:lizenz\w*|licen[sc]e\w*|k0001928|63218)\b", re.IGNORECASE)
@@ -33,7 +33,6 @@ def _text(b):
     return b or ""
 
 
-_ASCII_INT = re.compile(r"[0-9]{1,19}")
 MAX_ID = 2**63 - 1
 
 

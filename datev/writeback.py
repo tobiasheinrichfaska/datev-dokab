@@ -8,12 +8,7 @@ DokAb keeps no revision, so the overwrite is permanent;
 this guard is what makes "update back to DATEV" safe on productive data.
 """
 
-import re
-
-_GUID_RE = re.compile(
-    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
-
-_NUM_ID_RE = re.compile(r"[0-9]{1,19}")  # an ASCII-numeric id string (int()-coercible by the client)
+from .types import GUID_RE as _GUID_RE, NUM_ID_RE as _NUM_ID_RE   # one definition (R23-4); aliases kept for importers
 _MAX_ID = 2**63 - 1                      # DATEV ids are int64 and positive (keep == client.MAX_ID)
 
 

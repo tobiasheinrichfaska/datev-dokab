@@ -23,8 +23,10 @@ import hashlib
 import os
 import re
 import stat
+import math
 import tempfile
 import threading
+import time
 from contextlib import contextmanager
 from datetime import date, datetime
 from typing import Any, Optional, Union
@@ -35,8 +37,9 @@ from .client import MAX_ID, _ascii_id
 from .types import (DatevAuthError, DatevError, DatevLicenseError, DatevMaybeCreated,
                     DatevNotSent, DatevUnparseableResponse, clean_text, program_keeps_revisions,
                     shown)
-from .verdicts import (BACKUP_FAILED, ERROR, FILE_CHANGED, MAYBE_WRITTEN, NO_STRUCTURE_ITEM)
-from .writeback import _GUID_RE, CHECKED_OUT_SELF, LOCKED, OK, decide_save_back
+from .verdicts import (BACKUP_FAILED, BUSY, ERROR, FILE_CHANGED, MAYBE_WRITTEN, NO_STRUCTURE_ITEM)
+from .types import GUID_RE as _GUID_RE   # one definition (R23-4); alias kept
+from .writeback import CHECKED_OUT_SELF, LOCKED, OK, decide_save_back
 
 
 # (R22-1) One lock per document GUID serialises the whole check -> backup -> upload -> PUT -> read-back sequence of
@@ -47,18 +50,35 @@ _DOC_LOCKS: dict = {}
 _DOC_LOCKS_GUARD = threading.Lock()
 
 
+def _lock_key(doc_guid):
+    """(R23-1) One key per document however the GUID is spelled: stripped, surrounding braces removed, lower-cased."""
+    text = str(doc_guid).strip()
+    if text.startswith("{") and text.endswith("}"):
+        text = text[1:-1].strip()
+    return text.lower()
+
+
 @contextmanager
-def _doc_lock(doc_guid):
-    key = str(doc_guid).lower()
+def _doc_lock(doc_guid, timeout=None):
+    """Hold the per-document lock; yields ``True`` once acquired. ``timeout=None`` blocks until it is free (not
+    cancellable); a number tries for at most that many seconds and yields ``False`` on expiry (the body then runs
+    WITHOUT the lock - the caller must check). The lock is not re-entrant."""
+    key = _lock_key(doc_guid)
     with _DOC_LOCKS_GUARD:
         entry = _DOC_LOCKS.get(key)
         if entry is None:
             entry = _DOC_LOCKS[key] = [threading.Lock(), 0]
         entry[1] += 1
+    acquired = False
     try:
-        with entry[0]:
-            yield
+        if timeout is None:
+            acquired = entry[0].acquire()
+        else:
+            acquired = entry[0].acquire(timeout=min(float(timeout), threading.TIMEOUT_MAX))
+        yield acquired
     finally:
+        if acquired:
+            entry[0].release()
         with _DOC_LOCKS_GUARD:
             entry[1] -= 1
             if entry[1] == 0:
@@ -69,7 +89,24 @@ def sha256(data) -> str:
     return hashlib.sha256(data or b"").hexdigest()
 
 
-def _write_backup_atomic(path, data):
+_REPLACE_ATTEMPTS = 5
+_REPLACE_DELAYS = (0.05, 0.1, 0.2, 0.4)      # between attempts (Windows: a virus scanner / indexer may hold the file briefly)
+
+
+def _replace_with_retry(src, dst, sleep=None):
+    """``os.replace`` retried on ``PermissionError`` (a transient sharing violation on Windows): up to 5 attempts
+    with short growing sleeps, then the last error propagates (-> ``backup_failed``). Other errors are not retried."""
+    sleep = sleep or time.sleep
+    for attempt in range(_REPLACE_ATTEMPTS):
+        try:
+            return os.replace(src, dst)
+        except PermissionError:
+            if attempt == _REPLACE_ATTEMPTS - 1:
+                raise
+            sleep(_REPLACE_DELAYS[min(attempt, len(_REPLACE_DELAYS) - 1)])
+
+
+def _write_backup_atomic(path, data, _sleep=None):
     """Write ``data`` to ``path`` atomically: a temp file in the SAME directory (so ``os.replace`` is
     a rename, not a copy), flushed + fsynced, then swapped in. A failure at any point removes the
     temp file and re-raises; an existing backup of the same name is never truncated or half-written
@@ -86,7 +123,7 @@ def _write_backup_atomic(path, data):
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp, path)
+        _replace_with_retry(tmp, path, _sleep)
     except BaseException:
         try:
             os.remove(tmp)
@@ -404,6 +441,19 @@ def resolve_structure_item(structure_items, path_file_id=None):
     return {"id": chosen["id"], "document_file_id": chosen.get("document_file_id")}
 
 
+def _validate_writeback_args(provenance, baseline, edited_bytes, comment) -> Optional[dict]:
+    """The input checks of ``writeback`` that run before any server call: the error result, or ``None`` if fine."""
+    if not isinstance(edited_bytes, (bytes, bytearray, memoryview)):
+        return {"ok": False, "verdict": ERROR, "error": "Keine Daten zum Zurückschreiben."}
+    if not edited_bytes:       # never overwrite a DATEV document with an empty file
+        return {"ok": False, "verdict": ERROR, "error": "Keine Daten zum Zurückschreiben."}
+    if not isinstance(provenance, dict) or not isinstance(baseline, dict):
+        return {"ok": False, "verdict": ERROR, "error": "Ungültige Herkunftsdaten."}   # R11-5
+    if comment is not None and not isinstance(comment, str):
+        return {"ok": False, "verdict": ERROR, "error": "Ungültiger Kommentar."}
+    return None
+
+
 class DatevService:
     """Live in-app DATEV operations over an (injected) ``DatevConnectClient``. DATEV-mode
     only; built lazily by the host when the user's settings enable DATEV mode."""
@@ -539,7 +589,7 @@ class DatevService:
     # --- on save: guarded write-back ---------------------------------------
     def writeback(self, provenance: dict, baseline: dict, edited_bytes: Union[bytes, bytearray, memoryview], *,
                   user_confirmed: bool = True, comment: Optional[str] = None,
-                  backup_dir: Optional[str] = None) -> dict:
+                  backup_dir: Optional[str] = None, lock_timeout: Optional[float] = None) -> dict:
         """Guarded in-place write-back of ``edited_bytes`` to the connected DATEV document.
         Re-reads the server NOW, runs ``decide_save_back`` against the open-time baseline,
         and only on verdict ``ok`` performs upload + ``PUT structure-item`` (after backing up
@@ -555,22 +605,29 @@ class DatevService:
         second concurrent call sees the first one's result (``conflict_changed`` / ``file_changed``), never two
         ``ok`` PUTs from the same baseline. Open decision for the maintainer: ``user_confirmed`` still defaults to
         ``True`` (a host that forgets to pass the user's real answer overwrites without asking); callers should
-        always pass it explicitly."""
+        always pass it explicitly.
+
+        (R23-1) The lock key is the GUID stripped, without surrounding braces, lower-cased. The call BLOCKS while
+        another write-back of the same document runs, and a blocked call cannot be cancelled: call it from a worker
+        thread, not from a UI thread. ``lock_timeout=None`` (default) waits forever; a number (seconds, ``>= 0``) waits
+        at most that long and then returns verdict ``busy`` (``ok: False``) WITHOUT touching the server. The lock is
+        NOT re-entrant: a callback that re-enters ``writeback`` for the same document on the same thread deadlocks
+        unless ``lock_timeout`` is set (then the inner call returns ``busy``)."""
+        if lock_timeout is not None and (isinstance(lock_timeout, bool) or not isinstance(lock_timeout, (int, float))
+                                         or not 0 <= lock_timeout < math.inf):
+            return {"ok": False, "verdict": ERROR, "error": "Ungültiges lock_timeout."}
         guid = provenance.get("doc_guid") if isinstance(provenance, dict) else None
         if guid is None:
             return self._writeback_locked(provenance, baseline, edited_bytes, user_confirmed, comment, backup_dir)
-        with _doc_lock(guid):
+        with _doc_lock(guid, lock_timeout) as acquired:
+            if not acquired:
+                return {"ok": False, "verdict": BUSY, "error": "Ein anderer Rückschreibevorgang für dieses Dokument läuft."}
             return self._writeback_locked(provenance, baseline, edited_bytes, user_confirmed, comment, backup_dir)
 
     def _writeback_locked(self, provenance, baseline, edited_bytes, user_confirmed, comment, backup_dir):
-        if not isinstance(edited_bytes, (bytes, bytearray, memoryview)):
-            return {"ok": False, "verdict": ERROR, "error": "Keine Daten zum Zurückschreiben."}
-        if not edited_bytes:       # never overwrite a DATEV document with an empty file
-            return {"ok": False, "verdict": ERROR, "error": "Keine Daten zum Zurückschreiben."}
-        if not isinstance(provenance, dict) or not isinstance(baseline, dict):
-            return {"ok": False, "verdict": ERROR, "error": "Ungültige Herkunftsdaten."}   # R11-5
-        if comment is not None and not isinstance(comment, str):
-            return {"ok": False, "verdict": ERROR, "error": "Ungültiger Kommentar."}
+        early = _validate_writeback_args(provenance, baseline, edited_bytes, comment)
+        if early is not None:
+            return early
         doc_guid = provenance.get("doc_guid")
         file_id = provenance.get("file_id")
         sid = provenance.get("structure_item_id")
@@ -718,7 +775,9 @@ class DatevService:
 
     # --- file a NEW document (create) --------------------------------------
     def resolve_client(self, mandant_number: Any) -> dict:
-        """Mandant number → ``{guid, name, number}`` (raises via the client if not found)."""
+        """Mandant number → ``{guid, name, number}`` (raises via the client if not found).
+
+        Host API (no in-package caller)."""
         return self._client.resolve_client_guid(mandant_number)
 
     def list_clients(self) -> list:
@@ -883,10 +942,13 @@ def _current_user_sid():
         import subprocess
         from datev.transport import system32_exe  # absolute path — never the CWD search (L9)
         out = subprocess.run([system32_exe("whoami.exe"), "/user", "/fo", "csv", "/nh"],
-                             capture_output=True, text=True, timeout=10,
+                             capture_output=True, timeout=10,
                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         # CSV: "DOMAIN\user","S-1-5-…"
-        parts = [p.strip().strip('"') for p in (out.stdout or "").strip().split(",")]
+        raw = out.stdout or b""
+        # bytes decoded as ASCII, errors ignored: the SID is ASCII, the account name (OEM / ANSI umlauts) may not be (R23-3)
+        text = raw if isinstance(raw, str) else bytes(raw).decode("ascii", "ignore")
+        parts = [p.strip().strip('"') for p in text.strip().split(",")]
         for p in parts:
             if p.startswith("S-1-"):
                 return p

@@ -11,8 +11,10 @@ NO_STRUCTURE_ITEM = "no_structure_item"  # provenance has no structure item (PUT
 FILE_CHANGED = "file_changed"            # the structure item no longer points at the opened file; nothing written
 MAYBE_WRITTEN = "maybe_written"          # the PUT may have been applied (timeout / 5xx): check in DATEV, never retry
 
+BUSY = "busy"                            # (R23-1) another write-back of the same document holds the lock and ``lock_timeout`` ran out; the server was not touched
+
 ALL_VERDICTS = frozenset({OK, DECLINED, LOCKED, CHECKED_OUT_SELF, CONFLICT_CHANGED, CONFLICT_CONTENT,
-                          ERROR, BACKUP_FAILED, NO_STRUCTURE_ITEM, FILE_CHANGED, MAYBE_WRITTEN})
+                          ERROR, BACKUP_FAILED, NO_STRUCTURE_ITEM, FILE_CHANGED, MAYBE_WRITTEN, BUSY})
 
 __all__ = ["OK", "DECLINED", "LOCKED", "CHECKED_OUT_SELF", "CONFLICT_CHANGED", "CONFLICT_CONTENT", "ERROR",
-           "BACKUP_FAILED", "NO_STRUCTURE_ITEM", "FILE_CHANGED", "MAYBE_WRITTEN", "ALL_VERDICTS"]
+           "BACKUP_FAILED", "NO_STRUCTURE_ITEM", "FILE_CHANGED", "MAYBE_WRITTEN", "BUSY", "ALL_VERDICTS"]

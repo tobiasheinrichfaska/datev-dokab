@@ -13,11 +13,9 @@ import os
 import re
 from collections import Counter
 
-_FILE_ID_RE = re.compile(r"[0-9]{1,19}")
-_MAX_ID = 2**63 - 1      # DATEV ids are positive int64
+from .types import GUID_RE as _GUID_RE, NUM_ID_RE as _FILE_ID_RE   # one definition (R23-4); aliases kept for importers
 
-_GUID_RE = re.compile(
-    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+_MAX_ID = 2**63 - 1      # DATEV ids are positive int64
 
 
 def parse_checkout_path(path):
@@ -51,7 +49,9 @@ def parse_checkout_path(path):
 def provenance_stats(entries):
     """How reliably each component (or combination) pins down a single document over ``entries``.
     Returns counts of entries whose key is **unique** (appears once) — higher = more identifying —
-    plus the worst collision size for each key."""
+    plus the worst collision size for each key.
+
+    Host API (no in-package caller)."""
     n = len(entries)
     base = {"files": n, "unique_size": 0, "unique_title": 0, "unique_name": 0,
             "unique_size_title": 0, "worst_size_collision": 0, "worst_title_collision": 0}
@@ -74,7 +74,9 @@ def provenance_stats(entries):
 
 def match_entries(entries, size=None, title=None, name=None):
     """The entries matching ALL provided components (ignored when None). Empty = no candidate;
-    one = confident provenance; several = ambiguous (need another component)."""
+    one = confident provenance; several = ambiguous (need another component).
+
+    Host API (no in-package caller)."""
     out = []
     for e in entries:
         if size is not None and e.get("size") != size:

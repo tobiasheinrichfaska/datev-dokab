@@ -271,7 +271,7 @@ def test_all_verdict_literals_in_inapp_are_constants_and_known():
     assert not re.findall(r'"verdict": "', src)
     assert verdicts.ALL_VERDICTS == {"ok", "declined", "locked", "checked_out_self", "conflict_changed",
                                      "conflict_content", "error", "backup_failed", "no_structure_item",
-                                     "file_changed", "maybe_written"}
+                                     "file_changed", "maybe_written", "busy"}
 
 
 # --- 8. README example ----------------------------------------------------------------------------------------

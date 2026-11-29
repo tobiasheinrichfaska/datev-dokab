@@ -4,6 +4,15 @@
 
 The `pyproject.toml` version is bumped together with the release tag.
 
+### Round 23
+- `DatevService.writeback(..., lock_timeout=None)`: `None` keeps blocking (unchanged), a number waits at most that many seconds for the per-document lock and returns the new non-ok verdict `busy` (`verdicts.BUSY`, `datev.VERDICT_BUSY`, in `ALL_VERDICTS`) without touching the server; an invalid value (bool, negative, nan, non-number) is `error` before any server call. The lock key is normalised (stripped, braces removed, lower-cased). Documented: calls block and cannot be cancelled (use a worker thread), the lock is not re-entrant.
+- Atomic backup: `os.replace` is retried on `PermissionError` (5 attempts, sleeps 0.05 / 0.1 / 0.2 / 0.4 s) before `backup_failed`; other errors are not retried.
+- `whoami` output is captured as bytes and decoded ASCII with `errors='ignore'` (the SID is ASCII; umlauts in the account name no longer matter); curl stderr is decoded UTF-8 strict, falling back to cp1252 with `replace`. One old test that pinned `text=True` was updated.
+- Refactors (no behaviour change, existing tests untouched): `GUID_RE` / `NUM_ID_RE` live once in `datev/types.py` (old `_GUID_RE` etc. names remain as aliases); `_validate_writeback_args` extracted from `_writeback_locked`; `make_curl_sso_transport` uses module-level `_mk` and `_prepare_curl_call` (temp files + argv).
+- Docs: "host API (no in-package caller)" notes on `provenance_stats`, `match_entries`, `DatevService.resolve_client`, `resolve_auth_mode`; `datev/types.py` lists every control-character regex and why they differ; CONTRIBUTING "Test layout"; README table of contents, Quick start directly after Install, long-path limitation (`backup_dir` near 260 characters on Windows without `LongPathsEnabled` -> `backup_failed`).
+- Tests: `tests/test_datev_r23.py`; the verdict-set test in `test_datev_r22.py` now includes `busy`.
+- Skipped (decided): splitting `inapp.py`, CHANGELOG restructuring, 32-bit `SystemRoot` fallback.
+
 ### Round 22
 - `DatevService.writeback` is serialised per `doc_guid` (module-level refcounted lock registry, held for the whole check -> backup -> upload -> `PUT` -> read-back); a concurrent second call sees the first one's result instead of a second `ok` PUT from the same baseline. `file_document` is NOT serialised (documented: the host must prevent double submission; no de-duplication).
 - `transport._read_capped` reads in 64 KiB chunks (no `cap + 1` allocation up front). `_refuse_link_dir` strips trailing separators before `lstat` and, on Windows, refuses only symlink / junction reparse tags (OneDrive placeholders work; unreadable tag fails closed).

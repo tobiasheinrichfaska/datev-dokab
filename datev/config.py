@@ -105,7 +105,9 @@ def is_loopback(base_url):
 
 
 def resolve_auth_mode(cfg):
-    """Explicit ``auth`` wins; else Basic when a user is configured, else SSO ."""
+    """Explicit ``auth`` wins; else Basic when a user is configured, else SSO .
+
+    Host API (no in-package caller): ``DatevService.connect`` is SSO only and never calls it."""
     a = str((cfg or {}).get("auth") or "").strip().lower()
     if a in ("sso", "basic"):
         return a

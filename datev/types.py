@@ -10,6 +10,26 @@ from dataclasses import dataclass, field
 from typing import Callable, Optional
 
 
+# One definition of the two id shapes used across the package (R23-4): a GUID (document / client / user ids)
+# and an ASCII-numeric id string (int()-coercible by the client; ASCII digits only, at most 19 of them).
+GUID_RE = re.compile(
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+NUM_ID_RE = re.compile(r"[0-9]{1,19}")
+
+# Control-character patterns (R23-7). They look alike but guard DIFFERENT sinks, so they are deliberately NOT merged:
+#   types._CONTROL         C0 (0x00-0x1f) + DEL + C1 (0x7f-0x9f) + U+2028/2029. Text going INTO messages / logs /
+#                          UIs (``clean_text``): every match is replaced by a visible escape; CR/LF are handled first.
+#   client._BAD_LOCATION   like _CONTROL PLUS the space (0x20): a ``Location`` header is returned only if it has no
+#                          control character and no whitespace at all.
+#   client._CTRL_LOCATION  like _BAD_LOCATION but WITHOUT the space: id recovery tolerates a space in the header
+#                          (the last segment is still checked against the GUID gate), never a control character.
+#   transport._BAD_VALUE   0x00-0x08, 0x0a-0x1f, 0x7f: a header VALUE sent to curl/urllib. A TAB (0x09) is legal
+#                          there; the C1 range is not tested (latin-1 header bytes are checked separately).
+#   transport._BAD_URL     0x00-0x20 + 0x7f: a URL cannot hold whitespace (incl. the space) or any control char.
+#   transport._BAD_PATH    NUL / CR / LF only: a file name for curl's ``-o`` / ``--data-binary @`` may legally hold
+#                          other characters, but these three can never be part of one.
+#   config.validate_base_url (``ord(c) < 32 or == 127``): C0 + DEL, no space test (spaces are rejected by the
+#                          host-label / port rules of the same policy, with a better message).
 @dataclass
 class DatevConfig:
     base_url: str                       # e.g. https://localhost:58452/datev/api/dms/v2

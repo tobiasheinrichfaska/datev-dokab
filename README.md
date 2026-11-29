@@ -9,6 +9,18 @@ Used by the DigitalerUnterlagenOrdner (BelegTool) project in its optional "DATEV
 with its full history from DigitalerUnterlagenOrdner (`packages/datev-dokab`) on 2026-11-27. No UI, no third-party dependencies; the transport is injected, so everything
 except the real network call is unit-testable.
 
+## Contents
+
+- [Requirements](#requirements)
+- [Install](#install)
+- [Quick start (runnable, fake transport)](#quick-start-runnable-fake-transport)
+- [Configuration](#configuration)
+- [Security notes](#security-notes)
+- [Result and error conventions](#result-and-error-conventions)
+- [Diagnostics and privacy](#diagnostics-and-privacy)
+- [Trademark notice](#trademark-notice)
+- [License](#license)
+
 ## Requirements
 
 - Python >= 3.12 (the versions CI covers: 3.12, 3.13, 3.14; the host application needs 3.12+ as well)
@@ -22,6 +34,82 @@ except the real network call is unit-testable.
 pip install .                     # from this directory
 pip install "datev-dokab @ git+https://github.com/tobiasheinrichfaska/datev-dokab.git@v0.1.0"
 pip install -e .[dev] && pytest   # development
+```
+
+## Quick start (runnable, fake transport)
+
+The README example below is executed by `tests/test_datev_r22.py`, so it cannot rot. A **transport** is any
+callable `(method: str, url: str, headers: dict, body: bytes | None) -> datev.types.HttpResponse`, where
+`HttpResponse(status: int, headers: dict, body: bytes)` carries lower-case header names. The **default** transport
+built by `DatevService.connect()` is the SSO transport `datev.transport.make_curl_sso_transport`, which works on
+**Windows with `curl.exe` only**; on any other OS inject your own client / transport as below.
+
+<!-- example:happy-path -->
+```python
+import json
+from datev import DatevConfig, DatevConnectClient, DatevService, verdicts
+from datev.types import HttpResponse
+
+DOC = "0a0a0a01-0000-4000-8000-000000000001"      # the document being edited
+NEW = "0a0a0a01-0000-4000-8000-000000000002"      # the document file_document will create
+MANDANT = "0a0a0a01-0000-4000-8000-0000000000c1"  # client (Mandant) GUID
+USER = "0a0a0a01-0000-4000-8000-0000000000a1"     # DATEV user GUID
+
+
+class FakeDatev:
+    """A tiny in-memory DATEVconnect: just enough routes for open -> write back -> file anew."""
+
+    def __init__(self):
+        self.files = {"100": b"%PDF-1.7 original"}
+        self.items = {DOC: [{"id": "5", "document_file_id": "100"}]}
+        self.change = "2026-11-29T10:00:00"
+
+    def __call__(self, method, url, headers, body):
+        def json_resp(obj, status=200):
+            return HttpResponse(status, {}, json.dumps(obj).encode())
+        tail = url.split("/datev/api/")[1]
+        if method == "GET" and tail == "dms/v2/info":
+            return json_resp({"feature": "DokAb"})
+        if method == "GET" and tail == "iam/v1/users":
+            return json_resp([{"id": USER, "display_name": "Clerk", "active": True}])
+        if method == "GET" and tail == f"dms/v2/documents/{DOC}":
+            return json_resp({"id": DOC, "change_date_time": self.change, "checked_out": False})
+        if method == "GET" and tail.endswith("/structure-items"):
+            return json_resp(self.items[tail.split("/")[3]])
+        if method == "GET" and "/document-files/" in tail:
+            return HttpResponse(200, {}, self.files[tail.rsplit("/", 1)[1]])
+        if method == "POST" and tail == "dms/v2/document-files":
+            file_id = str(100 + len(self.files))
+            self.files[file_id] = body
+            return json_resp({"id": file_id})
+        if method == "PUT" and "/structure-items/" in tail:
+            self.items[DOC][0]["document_file_id"] = str(json.loads(body)["document_file_id"])
+            self.change = "2026-11-29T10:05:00"
+            return HttpResponse(204, {}, b"")
+        if method == "POST" and tail == "dms/v2/documents":
+            file_id = json.loads(body)["structure_items"][0]["document_file_id"]
+            self.items[NEW] = [{"id": "7", "document_file_id": str(file_id)}]
+            return json_resp({"id": NEW}, 201)
+        return HttpResponse(404, {}, b"{}")
+
+
+client = DatevConnectClient(DatevConfig(base_url="https://datev.example/datev/api/dms/v2"), FakeDatev())
+service = DatevService.connect(client=client, my_sid="S-1-5-21-1")        # injected client: no curl, no network
+assert service.status()["connected"] is True
+
+# 1. a document was checked out as ...\<doc-guid>\100: capture where it came from + the open-time baseline
+opened = b"%PDF-1.7 original"
+provenance, baseline = service.capture_provenance(rf"C:\Temp\{DOC}\100", opened)
+
+# 2. write the edited bytes back (guarded). ALWAYS pass user_confirmed with the user's real answer.
+result = service.writeback(provenance, baseline, b"%PDF-1.7 edited", user_confirmed=True)
+assert result["ok"] and result["verdict"] == verdicts.OK
+provenance, baseline = result["provenance"], {                      # next write-back starts from the new state
+    "open_change_dt": result["new_change_dt"], "opened_sha256": result["new_sha256"]}
+
+# 3. file a NEW document (upload -> create); the result links it to the working document
+filed = service.file_document(b"%PDF-1.7 new", client_guid=MANDANT, description="Beleg 1")
+assert filed["ok"] and filed["provenance"]["doc_guid"] == NEW
 ```
 
 ## Configuration
@@ -107,89 +195,13 @@ The built-in default host `your-datev-server:58452` is a placeholder; set the re
 - Verdict `backup_failed` (additive): nothing is written to DATEV when the local backup could not be written.
 - Vendor OpenAPI specs are vendor IP and are deliberately not part of this repository.
 
-## Quick start (runnable, fake transport)
-
-The README example below is executed by `tests/test_datev_r22.py`, so it cannot rot. A **transport** is any
-callable `(method: str, url: str, headers: dict, body: bytes | None) -> datev.types.HttpResponse`, where
-`HttpResponse(status: int, headers: dict, body: bytes)` carries lower-case header names. The **default** transport
-built by `DatevService.connect()` is the SSO transport `datev.transport.make_curl_sso_transport`, which works on
-**Windows with `curl.exe` only**; on any other OS inject your own client / transport as below.
-
-<!-- example:happy-path -->
-```python
-import json
-from datev import DatevConfig, DatevConnectClient, DatevService, verdicts
-from datev.types import HttpResponse
-
-DOC = "0a0a0a01-0000-4000-8000-000000000001"      # the document being edited
-NEW = "0a0a0a01-0000-4000-8000-000000000002"      # the document file_document will create
-MANDANT = "0a0a0a01-0000-4000-8000-0000000000c1"  # client (Mandant) GUID
-USER = "0a0a0a01-0000-4000-8000-0000000000a1"     # DATEV user GUID
-
-
-class FakeDatev:
-    """A tiny in-memory DATEVconnect: just enough routes for open -> write back -> file anew."""
-
-    def __init__(self):
-        self.files = {"100": b"%PDF-1.7 original"}
-        self.items = {DOC: [{"id": "5", "document_file_id": "100"}]}
-        self.change = "2026-11-29T10:00:00"
-
-    def __call__(self, method, url, headers, body):
-        def json_resp(obj, status=200):
-            return HttpResponse(status, {}, json.dumps(obj).encode())
-        tail = url.split("/datev/api/")[1]
-        if method == "GET" and tail == "dms/v2/info":
-            return json_resp({"feature": "DokAb"})
-        if method == "GET" and tail == "iam/v1/users":
-            return json_resp([{"id": USER, "display_name": "Clerk", "active": True}])
-        if method == "GET" and tail == f"dms/v2/documents/{DOC}":
-            return json_resp({"id": DOC, "change_date_time": self.change, "checked_out": False})
-        if method == "GET" and tail.endswith("/structure-items"):
-            return json_resp(self.items[tail.split("/")[3]])
-        if method == "GET" and "/document-files/" in tail:
-            return HttpResponse(200, {}, self.files[tail.rsplit("/", 1)[1]])
-        if method == "POST" and tail == "dms/v2/document-files":
-            file_id = str(100 + len(self.files))
-            self.files[file_id] = body
-            return json_resp({"id": file_id})
-        if method == "PUT" and "/structure-items/" in tail:
-            self.items[DOC][0]["document_file_id"] = str(json.loads(body)["document_file_id"])
-            self.change = "2026-11-29T10:05:00"
-            return HttpResponse(204, {}, b"")
-        if method == "POST" and tail == "dms/v2/documents":
-            file_id = json.loads(body)["structure_items"][0]["document_file_id"]
-            self.items[NEW] = [{"id": "7", "document_file_id": str(file_id)}]
-            return json_resp({"id": NEW}, 201)
-        return HttpResponse(404, {}, b"{}")
-
-
-client = DatevConnectClient(DatevConfig(base_url="https://datev.example/datev/api/dms/v2"), FakeDatev())
-service = DatevService.connect(client=client, my_sid="S-1-5-21-1")        # injected client: no curl, no network
-assert service.status()["connected"] is True
-
-# 1. a document was checked out as ...\<doc-guid>\100: capture where it came from + the open-time baseline
-opened = b"%PDF-1.7 original"
-provenance, baseline = service.capture_provenance(rf"C:\Temp\{DOC}\100", opened)
-
-# 2. write the edited bytes back (guarded). ALWAYS pass user_confirmed with the user's real answer.
-result = service.writeback(provenance, baseline, b"%PDF-1.7 edited", user_confirmed=True)
-assert result["ok"] and result["verdict"] == verdicts.OK
-provenance, baseline = result["provenance"], {                      # next write-back starts from the new state
-    "open_change_dt": result["new_change_dt"], "opened_sha256": result["new_sha256"]}
-
-# 3. file a NEW document (upload -> create); the result links it to the working document
-filed = service.file_document(b"%PDF-1.7 new", client_guid=MANDANT, description="Beleg 1")
-assert filed["ok"] and filed["provenance"]["doc_guid"] == NEW
-```
-
 ## Result and error conventions
 
 - `DatevService.writeback(...)` **never raises** for server / input problems: it always returns a dict
   `{"ok": bool, "verdict": str, ...}`; `ok` is `True` only for verdict `"ok"` (the constants live in
   `datev.verdicts` and are re-exported as `datev.VERDICT_*`; `datev.ALL_VERDICTS` is the full set). Non-ok
   verdicts: `declined`, `locked` (+ `checkout_by`), `checked_out_self`, `conflict_changed`, `conflict_content`,
-  `no_structure_item`, `file_changed`, `backup_failed` (+ `error`), `maybe_written`, `error` (+ `error`).
+  `no_structure_item`, `file_changed`, `backup_failed` (+ `error`), `maybe_written`, `busy` (only with `lock_timeout`), `error` (+ `error`).
   Keys that appear when known: `error` (cleaned text), `detail` (cleaned exception text, `maybe_written`),
   `backup_path`, `new_file_id` (the uploaded file; on `maybe_written` the PUT may have used it), and on success
   `new_file_id`, `structure_item_id`, `http_status`, `provenance` (the updated one), `new_change_dt`, `new_sha256`.
@@ -214,6 +226,12 @@ assert filed["ok"] and filed["provenance"]["doc_guid"] == NEW
   registry is refcounted and does not grow). A concurrent second call therefore sees the first one's result
   (`conflict_changed` / `file_changed`). This protects one process only: two processes / machines are still guarded
   by the server-state check alone.
+  **Blocking and timeouts (R23):** the lock key is the GUID stripped, without surrounding braces, lower-cased. A call
+  waiting for the lock **blocks** and cannot be cancelled, so call `writeback` from a worker thread, never from a UI
+  thread. By default it waits forever; `writeback(..., lock_timeout=seconds)` waits at most that long and then returns
+  verdict `busy` (`ok: False`, `datev.VERDICT_BUSY`) without touching the server. The lock is **not re-entrant**: a
+  callback that calls `writeback` for the same document on the same thread deadlocks, unless `lock_timeout` is set
+  (the inner call then returns `busy`).
 - **Open decision for the maintainer (R22): `writeback(..., user_confirmed=True)` defaults to `True`.** A host that
   forgets to pass the user's real answer therefore overwrites a revision-less DokAb document without asking. The
   default is kept for API compatibility; always pass `user_confirmed` explicitly. Whether to make it required is
@@ -271,7 +289,7 @@ backup cannot be written (an `OSError`, including the atomic path, or an unusabl
 or non-string value) the verdict is `backup_failed` and nothing is uploaded or `PUT`; `backup_dir=None`/`''`
 means no backup is requested (any other falsy value such as `0`, `False`, `[]` is `backup_failed`). Every successful write-back keeps its own backup
 `datev_backup_<doc-guid>_<file_id>.pdf` (the file id changes with each write-back, so older backups are not
-replaced: they are the undo history of a revision-less DokAb). Nothing prunes them; deleting old ones is the
+replaced: they are the undo history of a revision-less DokAb). A transient `PermissionError` on the final `os.replace` (virus scanner, indexer) is retried up to 5 times with short sleeps before the verdict is `backup_failed`. On Windows without `LongPathsEnabled` a `backup_dir` whose backup file path approaches 260 characters fails with `backup_failed` (no long-path prefix is used). Nothing prunes them; deleting old ones is the
 caller's job. An empty
 `edited_bytes` is refused (verdict `error`). A `RecursionError` from a hostile, deeply nested error body is
 classified like any other `DatevError`; error messages carry at most 500 characters of the body (the full

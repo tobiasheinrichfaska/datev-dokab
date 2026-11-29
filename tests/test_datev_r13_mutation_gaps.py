@@ -117,7 +117,7 @@ def test_same_id_of_none_is_never_equal():                                      
     assert _same_id(5, "5") is True
 
 
-def test_current_user_sid_runs_whoami_in_text_mode(monkeypatch):                           # (j)
+def test_current_user_sid_captures_whoami_bytes_not_text(monkeypatch):                           # (j)
     seen = {}
 
     class R:
@@ -128,4 +128,5 @@ def test_current_user_sid_runs_whoami_in_text_mode(monkeypatch):                
         return R()
     monkeypatch.setattr(subprocess, "run", run)
     assert inapp._current_user_sid() == "S-1-5-21-1"
-    assert seen["text"] is True and seen["capture_output"] is True
+    # (R23-3) bytes are captured and decoded as ASCII by the caller, never text-decoded with the locale code page
+    assert not seen.get("text") and seen["capture_output"] is True
