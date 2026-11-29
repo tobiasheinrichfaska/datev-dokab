@@ -5,10 +5,12 @@ a ``datev.config.json`` next to the exe ({base_url, auth, user, password, verify
 loopback-aware self-signed TLS, and auth-mode resolution."""
 import json
 import os
-import os
 import sys
 from pathlib import Path
+import re
 from urllib.parse import urlparse
+
+from ._log import logger
 
 CONFIG_NAME = "datev.config.json"
 DMS_PATH = "/datev/api/dms/v2"  # the Dokumentenablage API base path (spec: document management 2.3.1)
@@ -43,9 +45,16 @@ def load_config(path=None):
     candidates = [Path(path)] if path else [basis_dir() / CONFIG_NAME]
     for p in candidates:
         try:
-            return json.loads(Path(p).read_text(encoding="utf-8"))
-        except (FileNotFoundError, json.JSONDecodeError):
+            data = json.loads(Path(p).read_text(encoding="utf-8-sig"))
+        except FileNotFoundError:
             continue
+        except (OSError, ValueError) as e:  # unreadable / directory / bad bytes / bad JSON
+            logger.warning("datev.config.json unreadable (%s): %s", type(e).__name__, e)
+            continue
+        if not isinstance(data, dict):
+            logger.warning("datev.config.json ignored: top level is not an object")
+            continue
+        return data
     return {}
 
 
@@ -66,6 +75,10 @@ def resolve_auth_mode(cfg):
     return "basic" if (cfg or {}).get("user") else "sso"
 
 
+_BAD_URL_CHARS = re.compile(r"[\x00-\x20\x7f]")
+_HOST_RE = re.compile(r"[A-Za-z0-9.-]+")
+
+
 def dms_base_url(cfg, default=DEFAULT_BASE + DMS_PATH):
     """The Dokumentenablage base, taking host+port from the config but **pinning the DMS
     path**. A ``datev.config.json`` often points ``base_url`` at the *accounting* API
@@ -75,7 +88,15 @@ def dms_base_url(cfg, default=DEFAULT_BASE + DMS_PATH):
     raw = (cfg or {}).get("base_url")
     if not raw:
         return default
-    p = urlparse(raw)
+    if not isinstance(raw, str) or _BAD_URL_CHARS.search(raw):
+        return default
+    try:
+        p = urlparse(raw)
+        _ = p.port  # ValueError on a non-numeric / out-of-range port
+    except ValueError:
+        return default
+    if not _HOST_RE.fullmatch(p.hostname or "") or p.netloc.endswith(":"):
+        return default
     # Only plain https with a real host: no other scheme (cleartext Negotiate, ftp/smb/file via
     # curl) and no ``user:pw@`` userinfo that could disguise the real target (review H-2).
     if p.scheme != "https" or not p.hostname or "@" in p.netloc:
@@ -104,7 +125,7 @@ def iam_base_url(dms_base, default=DEFAULT_BASE + IAM_PATH):
 
 
 def self_signed_allowed(cfg, base_url):
-    """Explicit ``verify_tls`` wins; else trust the self-signed cert for a loopback host OR the
+    """Explicit boolean ``verify_tls`` wins (any non-bool value is ignored); else trust the self-signed cert for a loopback host OR the
     default on-prem DATEV host (DATEVconnect serves an internal/self-signed cert there — there is
     no public CA on the practice LAN). Any OTHER host must opt in via ``verify_tls: false``."""
     v = (cfg or {}).get("verify_tls")
