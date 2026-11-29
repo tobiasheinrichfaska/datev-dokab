@@ -111,6 +111,15 @@ WRITE_OUT = "%{http_code} %{time_appconnect} %{size_upload}"
 
 
 _HEADER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")     # an RFC 7230 token, never starting with '@' / '-'
+_METHOD = re.compile(r"[A-Za-z]+")                            # an HTTP method: letters only (no CR/LF/space/option)
+_BAD_VALUE = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")             # C0 controls + DEL (a TAB is legal in a header value)
+_BAD_URL = re.compile(r"[\x00-\x20\x7f]")                        # control characters and whitespace
+_BAD_PATH = re.compile(r"[\x00\r\n]")                            # NUL / CR / LF can never be part of a file name
+
+
+def _refuse(what):
+    # (R16-1) nothing of the refused value is echoed
+    raise DatevNotSent(f"Anfrage nicht gesendet: ungültiger {what}.")
 
 
 def _num(token):
@@ -148,11 +157,20 @@ def build_curl_args(method, url, headers, allow_self_signed, out_path, body_path
     # (R15-F2) untrusted text must never become a curl OPTION or an '@file' read: the URL must be https:// (a leading
     # '-' / '@' can't pass) and goes after ``--url``; a header NAME is a token (curl reads ``-H @file``). Nothing of the
     # refused value is echoed.
-    if not isinstance(url, str) or not url.startswith("https://"):
+    if not isinstance(url, str) or not url.startswith("https://") or _BAD_URL.search(url):
         raise DatevNotSent("Anfrage nicht gesendet: ungültige Adresse (nur https://).")
-    for key in (headers or {}):
+    # (R16-1) every other argv element built from a caller value: a CR/LF in a header VALUE or the METHOD makes curl send
+    # extra headers / split the request line, a NUL makes Popen raise a raw ValueError.
+    if not isinstance(method, str) or not _METHOD.fullmatch(method):
+        _refuse("Methodenname")
+    for key, value in (headers or {}).items():
         if not isinstance(key, str) or not _HEADER_NAME.fullmatch(key):
             raise DatevNotSent("Anfrage nicht gesendet: ungültiger Header-Name.")
+        if not isinstance(value, str) or _BAD_VALUE.search(value):
+            _refuse("Header-Wert")
+    for p in (out_path, body_path, header_path, curl):
+        if p is not None and (not isinstance(p, str) or _BAD_PATH.search(p)):
+            _refuse("Dateipfad")
     if curl is None:
         curl = system32_exe("curl.exe")  # absolute path, never the CWD search (L9)
     # --proto/--proto-redir: https only, even if a URL or redirect says otherwise (review H-2).
