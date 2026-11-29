@@ -18,6 +18,7 @@ except the real network call is unit-testable.
 - [Security notes](#security-notes)
 - [Result and error conventions](#result-and-error-conventions)
 - [Diagnostics and privacy](#diagnostics-and-privacy)
+- [Handover to the PC (German): what only a real DATEV/Windows setup can verify](docs/UEBERGABE_PC.md)
 - [Trademark notice](#trademark-notice)
 - [License](#license)
 
