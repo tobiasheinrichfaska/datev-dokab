@@ -62,6 +62,30 @@ def test_500_with_licence_looking_text_is_maybe_created_not_a_plain_error():
 
 
 
+# --- R9-2 -------------------------------------------------------------------------------------
+def _http_error(code, reader):
+    class Body(io.BytesIO):
+        def read(self, *a):
+            return reader()
+    return urllib.error.HTTPError("https://h/x", code, "m", {"X-A": "b"}, Body())
+
+
+@pytest.mark.parametrize("exc", [lambda: http.client.IncompleteRead(b"par", 100), lambda: OSError("reset")])
+def test_error_status_with_unreadable_body_keeps_the_status(monkeypatch, exc):
+    def reader():
+        raise exc()
+
+    class Opener:
+        def open(self, req, timeout=None):
+            raise _http_error(500, reader)
+    monkeypatch.setattr(transport.urllib.request, "build_opener", lambda *a, **k: Opener())
+    monkeypatch.setattr(transport, "with_get_retry",
+                        functools.partial(transport.with_get_retry, sleep=lambda d: None))
+    res = transport.make_urllib_transport()("PUT", "https://h:1/x", {}, b"x")
+    assert res.status == 500 and res.body in (b"par", b"")
+
+
+
 def test_put_500_with_licence_looking_text_is_error_class_status_500():
     def tr(m, u, h, b=None):
         return HttpResponse(500, {}, b'{"error":"fail 163218 License"}')

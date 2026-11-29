@@ -45,6 +45,9 @@ The `pyproject.toml` version is bumped together with the release tag.
   envelope, 4xx: an answer) any hint classifies as `DatevLicenseError`; a 5xx is an unknown outcome and counts as
   a licence refusal only for the recorded phrase (`K0001928` / `No License found`), so any other 5xx stays a
   plain `DatevError` (`create_document` -> `maybe_created`, `PUT` -> `maybe_written`).
+- urllib transport (R9-2): an error status keeps its status even when its body cannot be read
+  (`IncompleteRead` keeps the partial body, other `HTTPException` / `OSError` give an empty body); GET/HEAD 5xx is
+  still retried once, a 4xx `POST` stays a plain refusal instead of leaking a raw exception.
 
 ### Fixed (audit round 8)
 - Create inputs are validated before any network call: `description` / `structure_name` must be non-empty
