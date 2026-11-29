@@ -7,10 +7,22 @@ name = "datev-dokab"
 version = "0.1.0"
 description = "Headless DATEVconnect Dokumentenablage (DMS v2) client with guarded write-back"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 license = "AGPL-3.0-or-later"
 license-files = ["LICENSE", "COPYING"]
 dependencies = []
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+]
+
+[project.urls]
+Homepage = "https://github.com/tobiasheinrichfaska/datev-dokab"
+Issues = "https://github.com/tobiasheinrichfaska/datev-dokab/issues"
 
 [project.optional-dependencies]
 dev = ["pytest"]

@@ -8,6 +8,8 @@ import hashlib
 
 import pytest
 
+from datev.types import DatevError
+
 from datev.inapp import (
     DatevService,
     build_create_payload,
@@ -17,6 +19,11 @@ from datev.inapp import (
 )
 
 GUID = "0a0a0a01-0000-4000-8000-000000000001"
+
+
+def _read(path):
+    with open(path, "rb") as f:
+        return f.read()
 
 
 class FakeClient:
@@ -95,12 +102,12 @@ def test_pick_connection_user_none_when_empty():
 
 
 def test_build_create_payload_has_mandatory_set_and_no_state():
-    p = build_create_payload(file_id="9085410", client_guid="c-guid",
-                             description="Rechnung", user_guid="u-guid",
+    p = build_create_payload(file_id="9085410", client_guid="0c0c0c0c-0000-4000-8000-00000000000c",
+                             description="Rechnung", user_guid="0b0b0b0b-0000-4000-8000-0000000000ee",
                              folder_id=177, register_id=461, created="2026-06-27T18:00:00")
     assert p["class"] == {"id": 1}
-    assert p["correspondence_partner_guid"] == "c-guid"
-    assert p["user"] == {"id": "u-guid"}
+    assert p["correspondence_partner_guid"] == "0c0c0c0c-0000-4000-8000-00000000000c"
+    assert p["user"] == {"id": "0b0b0b0b-0000-4000-8000-0000000000ee"}
     assert "state" not in p                                  # class 1 → no state
     si = p["structure_items"][0]
     assert si["document_file_id"] == 9085410 and isinstance(si["document_file_id"], int)
@@ -110,7 +117,7 @@ def test_build_create_payload_has_mandatory_set_and_no_state():
 
 
 def test_build_create_payload_omits_optional_placement():
-    p = build_create_payload(file_id=1, client_guid="c", description="d", user_guid="u")
+    p = build_create_payload(file_id=1, client_guid="0c0c0c0c-0000-4000-8000-00000000000c", description="d", user_guid="0b0b0b0b-0000-4000-8000-0000000000ee")
     assert "folder" not in p and "register" not in p
     assert "year" not in p and "month" not in p and "receipt_date" not in p
 
@@ -118,7 +125,7 @@ def test_build_create_payload_omits_optional_placement():
 def test_build_create_payload_sets_veranlagung_year_and_month_and_receipt_date():
     # the DATEV DMS Document properties: year (int32) + month (int16) = Veranlagungszeitraum/-monat;
     # receipt_date = the document's own date (Belegdatum). All optional, ints for the period.
-    p = build_create_payload(file_id=1, client_guid="c", description="d", user_guid="u",
+    p = build_create_payload(file_id=1, client_guid="0c0c0c0c-0000-4000-8000-00000000000c", description="d", user_guid="0b0b0b0b-0000-4000-8000-0000000000ee",
                              receipt_date="2025-03-14T00:00:00", fiscal_year="2025", fiscal_month="3")
     assert p["year"] == 2025 and isinstance(p["year"], int)
     assert p["month"] == 3 and isinstance(p["month"], int)
@@ -127,11 +134,11 @@ def test_build_create_payload_sets_veranlagung_year_and_month_and_receipt_date()
     assert p["structure_items"][0]["creation_date"] != "2025-03-14T00:00:00"
 
 
-def test_build_create_payload_year_without_month_is_valid_month_alone_dropped():
-    p1 = build_create_payload(file_id=1, client_guid="c", description="d", user_guid="u", fiscal_year=2024)
+def test_build_create_payload_year_without_month_is_valid_month_without_year_raises():
+    p1 = build_create_payload(file_id=1, client_guid="0c0c0c0c-0000-4000-8000-00000000000c", description="d", user_guid="0b0b0b0b-0000-4000-8000-0000000000ee", fiscal_year=2024)
     assert p1["year"] == 2024 and "month" not in p1
-    p2 = build_create_payload(file_id=1, client_guid="c", description="d", user_guid="u", fiscal_month=6)
-    assert "month" not in p2 and "year" not in p2          # a month with no year is meaningless
+    with pytest.raises(DatevError):                        # a month with no year is meaningless (R8-5)
+        build_create_payload(file_id=1, client_guid="0c0c0c0c-0000-4000-8000-00000000000c", description="d", user_guid="0b0b0b0b-0000-4000-8000-0000000000ee", fiscal_month=6)
 
 
 def test_service_list_clients_normalizes_and_sorts_and_drops_guidless():
@@ -160,8 +167,8 @@ def test_service_list_placements_empty_on_shape_surprise():
 def test_file_document_passes_veranlagung_and_receipt_date_to_create(monkeypatch):
     fc = FakeClient()
     svc = DatevService(fc, my_sid="s")
-    monkeypatch.setattr("datev.inapp.pick_connection_user", lambda users, sid: {"id": "u-guid"})
-    svc.file_document(b"%PDF", client_guid="c", description="Rechnung",
+    monkeypatch.setattr("datev.inapp.pick_connection_user", lambda users, sid: {"id": "0b0b0b0b-0000-4000-8000-0000000000ee"})
+    svc.file_document(b"%PDF", client_guid="0c0c0c0c-0000-4000-8000-00000000000c", description="Rechnung",
                       document_date="2025-03-14T00:00:00", fiscal_year=2025, fiscal_month=3)
     payload = fc.creates[0]
     assert payload["year"] == 2025 and payload["month"] == 3
@@ -302,7 +309,7 @@ def test_writeback_ok_uploads_and_puts(tmp_path):
     assert res["provenance"]["file_id"] == 9001            # advances; sid stays stable
     assert res["provenance"]["structure_item_id"] == 9085409
     # the fetched server bytes were backed up locally before the overwrite
-    assert res["backup_path"] and open(res["backup_path"], "rb").read() == b"%PDF original opened bytes"
+    assert res["backup_path"] and _read(res["backup_path"]) == b"%PDF original opened bytes"
 
 
 def test_writeback_declined_does_not_write():
@@ -399,6 +406,37 @@ def test_writeback_without_structure_item_refuses():
     assert client.puts == []
 
 
+@pytest.mark.parametrize("failing", ["replace", "fsync", "open"])
+def test_atomic_backup_failure_aborts_and_keeps_previous_backup(tmp_path, monkeypatch, failing):
+    # combination of the atomic backup (temp + fsync + os.replace) and the backup_failed abort:
+    # whichever step of the atomic write fails, nothing is uploaded/PUT and the previous backup of
+    # the same document is left intact.
+    import os
+    import datev.inapp as inapp
+    client, prov, baseline = _connected()
+    first = DatevService(client).writeback(prov, baseline, b"%PDF edited", backup_dir=str(tmp_path))
+    assert first["ok"] and first["backup_path"]
+    previous = _read(first["backup_path"])
+    assert previous
+    client2, prov2, baseline2 = _connected()
+
+    def boom(*a, **k):
+        raise OSError("disk full")
+
+    if failing == "replace":
+        monkeypatch.setattr(inapp.os, "replace", boom)
+    elif failing == "fsync":
+        monkeypatch.setattr(inapp.os, "fsync", boom)
+    else:
+        monkeypatch.setattr(inapp.os, "fdopen", boom)
+    res = DatevService(client2).writeback(prov2, baseline2, b"%PDF edited again",
+                                          backup_dir=str(tmp_path))
+    assert res["ok"] is False and res["verdict"] == "backup_failed"
+    assert client2.uploaded == [] and client2.puts == []
+    assert _read(first["backup_path"]) == previous                 # previous backup not truncated
+    assert [n for n in os.listdir(tmp_path) if n.endswith(".tmp")] == []   # no temp leftovers
+
+
 def test_writeback_backup_filename_is_path_safe(tmp_path):
     # defense-in-depth: a crafted provenance must never let the backup escape backup_dir
     # via path separators in doc_guid (the host also gates with valid_provenance upstream).
@@ -459,7 +497,7 @@ def test_writeback_put_error_after_upload_returns_error_verdict(tmp_path):
     assert not res["ok"] and res["verdict"] == "error"
     assert "PUT 409" in res["error"]
     assert client.uploaded == [b"%PDF edited"]      # upload happened before the PUT failed
-    assert res["backup_path"] and open(res["backup_path"], "rb").read()
+    assert res["backup_path"] and _read(res["backup_path"])
 
 
 def test_writeback_upload_error_returns_error_verdict_not_exception(tmp_path):
@@ -476,7 +514,7 @@ def test_writeback_upload_error_returns_error_verdict_not_exception(tmp_path):
     assert "network down" in res["error"]
     assert client.puts == []                       # nothing was PUT
     # the server bytes were still backed up locally before the failed upload
-    assert res["backup_path"] and open(res["backup_path"], "rb").read()
+    assert res["backup_path"] and _read(res["backup_path"])
 
 
 # --- file a NEW document (single + per split-part) -------------------------
@@ -484,15 +522,15 @@ def test_file_document_uploads_then_creates_and_returns_provenance():
     client = FakeClient(new_file_id=5555, created_id="created-guid",
                         structure_items=[{"id": 777, "document_file_id": 5555}])
     svc = DatevService(client, my_sid="S-1-5-21-2")
-    svc._client.users = [{"id": "u2", "active": True,
+    svc._client.users = [{"id": "0b0b0b0b-0000-4000-8000-000000000002", "active": True,
                           "linked_windows_identity": {"value": "S-1-5-21-2"}}]
-    res = svc.file_document(b"%PDF export", client_guid="client-guid",
+    res = svc.file_document(b"%PDF export", client_guid="0c0c0c0c-0000-4000-8000-00000000000c",
                             description="Gesamtexport", folder_id=177)
     assert res["ok"]
     assert client.uploaded == [b"%PDF export"]
     payload = client.creates[0]
-    assert payload["correspondence_partner_guid"] == "client-guid"
-    assert payload["user"] == {"id": "u2"}
+    assert payload["correspondence_partner_guid"] == "0c0c0c0c-0000-4000-8000-00000000000c"
+    assert payload["user"] == {"id": "0b0b0b0b-0000-4000-8000-000000000002"}
     assert res["provenance"]["doc_guid"] == "created-guid"
     assert res["provenance"]["file_id"] == 5555
     assert res["provenance"]["structure_item_id"] == 777
@@ -501,14 +539,14 @@ def test_file_document_uploads_then_creates_and_returns_provenance():
 def test_file_document_each_split_part_is_its_own_document():
     # "pdf split export also": filing N part PDFs files N documents under the same client.
     client = FakeClient()
-    client.users = [{"id": "u1", "active": True}]
+    client.users = [{"id": "0b0b0b0b-0000-4000-8000-000000000001", "active": True}]
     svc = DatevService(client)
     parts = [b"%PDF part1", b"%PDF part2", b"%PDF part3"]
     for i, p in enumerate(parts, 1):
-        svc.file_document(p, client_guid="c", description=f"Teil {i}")
+        svc.file_document(p, client_guid="0c0c0c0c-0000-4000-8000-00000000000c", description=f"Teil {i}")
     assert client.uploaded == parts            # every part uploaded
     assert len(client.creates) == 3            # one create per part
-    assert all(c["correspondence_partner_guid"] == "c" for c in client.creates)
+    assert all(c["correspondence_partner_guid"] == "0c0c0c0c-0000-4000-8000-00000000000c" for c in client.creates)
 
 
 def test_file_document_explicit_user_guid_skips_scim_lookup():
@@ -522,9 +560,9 @@ def test_file_document_explicit_user_guid_skips_scim_lookup():
         return orig()
 
     client.list_users = lu
-    res = DatevService(client).file_document(b"x", client_guid="c", description="d",
-                                             user_guid="u-explicit")
-    assert res["ok"] and client.creates[0]["user"] == {"id": "u-explicit"}
+    res = DatevService(client).file_document(b"x", client_guid="0c0c0c0c-0000-4000-8000-00000000000c", description="d",
+                                             user_guid="0b0b0b0b-0000-4000-8000-0000000000ee")
+    assert res["ok"] and client.creates[0]["user"] == {"id": "0b0b0b0b-0000-4000-8000-0000000000ee"}
     assert seen["users"] == 0                        # explicit user → no SCIM list query
 
 
@@ -539,7 +577,7 @@ def test_connect_with_injected_client_get_info_failure_sets_feature_none():
 
 def test_file_document_no_user_errors():
     svc = DatevService(FakeClient(users=[]))
-    res = svc.file_document(b"x", client_guid="c", description="d")
+    res = svc.file_document(b"x", client_guid="0c0c0c0c-0000-4000-8000-00000000000c", description="d")
     assert not res["ok"] and "Benutzer" in res["error"]
 
 
@@ -555,3 +593,16 @@ def test_status_reports_feature_and_revision_policy():
 
 def test_sha256_matches_hashlib():
     assert sha256(b"abc") == hashlib.sha256(b"abc").hexdigest()
+
+
+def test_writeback_backup_failure_aborts_before_any_write(tmp_path):
+    # a backup_dir that cannot be created (a regular file is in the way) must NOT be swallowed:
+    # without the local undo copy the revision-less DokAb overwrite is irreversible.
+    blocker = tmp_path / "blocker"
+    blocker.write_bytes(b"x")
+    client, prov, baseline = _connected()
+    res = DatevService(client).writeback(prov, baseline, b"%PDF edited",
+                                         backup_dir=str(blocker / "datev_backups"))
+    assert res["ok"] is False and res["verdict"] == "backup_failed"
+    assert "error" in res
+    assert client.uploaded == [] and client.puts == []   # nothing written to DATEV

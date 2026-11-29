@@ -11,7 +11,7 @@ except the real network call is unit-testable.
 
 ## Requirements
 
-- Python >= 3.10
+- Python >= 3.12 (the versions CI covers: 3.12, 3.13, 3.14; the host application needs 3.12+ as well)
 - **Windows with `curl.exe`** (in-box since Windows 10 1803) for the default SSO transport
   (`--negotiate -u :`, authenticates as the logged-in Windows user). The pure logic and the tests run on any OS.
 - A reachable on-prem DATEVconnect server (not included; no vendor spec is shipped).
@@ -29,19 +29,133 @@ pip install -e .[dev] && pytest   # development
 `datev.config.json` (`base_url`, `auth`, `user`, `password`, `verify_tls`) is read **only next to
 the executable** when frozen, or from the folder named by the environment variable
 `DATEV_CONFIG_DIR` (source/dev runs), otherwise from the folder containing the `datev` package.
-It is **never** read from the current working directory.
+It is **never** read from the current working directory. (When pip-installed, "the folder containing the
+package" is `site-packages`, a shared directory: set `DATEV_CONFIG_DIR` there. The frozen exe is the
+intended deployment.) An existing but unusable file (bad JSON / encoding, not an object) raises a
+`DatevError` naming the file; it does not fall back to the placeholder. UTF-8 BOM and UTF-16 BOM
+files are accepted. An empty / whitespace-only file counts as `{}` (logged); a dangling symlink, a
+pathologically nested file (`RecursionError`) and any other unusable file raise `DatevError`.
+`base_url` (file value and the host's `dms_base_url` override alike) goes through one policy,
+`datev.config.validate_base_url`: https only, no credentials, no control characters, valid port.
+`DatevService.connect` raises `DatevError` for an invalid one (never `ValueError`); only `null` / an absent
+key means "not configured", every other value (`false`, `0`, `""`, `[]`, ...) is an unusable one and fails the
+connect; the lenient `dms_base_url()` helper falls back to the placeholder instead. `verify_tls` is read
+as a strict JSON boolean: any other value is ignored (the host default applies), so `0` / `"false"` can
+never switch TLS verification off. A settings override still beats a
+broken file, but then **nothing** of the file applies, including `verify_tls: false` (a self-signed
+non-default host then fails with a TLS error, the safe failure).
 The built-in default host `your-datev-server:58452` is a placeholder; set the real host in the config.
 
 ## Security notes
 
 - The DATEV host must be **https only**, without credentials in the URL; other schemes are rejected
-  and fall back to the placeholder. curl runs with `--proto =https --proto-redir =https`.
+  (`DatevService.connect` raises `DatevError`; only the lenient `dms_base_url()` helper falls back to the
+  placeholder instead). curl runs with `--proto =https --proto-redir =https`.
 - The config is never taken from the CWD (a planted file next to a received document could redirect
   SSO traffic to an attacker host).
 - `curl.exe`/`whoami.exe` are invoked by absolute System32 path.
 - Write-back is guarded: any non-ok verdict writes nothing. DokAb keeps no revision, so an accepted
   write-back is a permanent overwrite (callers should back up first, as `DatevService` does).
+- Outcome contracts: `DatevNotSent` (a `DatevError`, status `None`) means the request never left
+  (connect refused, DNS, TLS handshake, `curl.exe` missing, temp-file error) - safe to retry, and
+  `create_document` re-raises it as a plain error. A failure after the request left (timeout, reset,
+  5xx) on `POST /documents` is `DatevMaybeCreated`. A `GET`/`HEAD` whose curl exit code is non-zero
+  despite an HTTP status (truncated body) raises `DatevError` and is retried once. A curl timeout
+  (exit 28) that happened before the TLS handshake completed (connect phase; `-w` reports
+  `time_appconnect` 0 and nothing uploaded) is also `DatevNotSent`; a timeout after the connect stays
+  a maybe-sent `DatevError`. With `--negotiate` curl first sends an unauthenticated probe (401) and
+  `-w %{http_code}` keeps that status when the authenticated second leg then stalls or resets: a
+  `POST`/`PUT` that ended with an abnormal curl exit (non-zero, also a signal) and status 401/407 is
+  therefore a maybe-sent `DatevError` (`maybe_created` / `maybe_written`), never a `DatevAuthError`; a
+  clean exit with 401 is still `DatevAuthError`, and any other status with an abnormal exit is a response.
+- `DatevUnparseableResponse` (a `DatevError`, exported in `__all__`) means the server answered but the
+  body could not be read (truncated or not JSON). `create_document` maps it to a created-but-unlinked
+  filing, see the result keys below.
+- `DatevService.writeback` verdict `maybe_written` (`ok: False`, German text "DATEV hat die Änderung
+  möglicherweise erhalten – in DATEV prüfen"): the `PUT` failed with no status or a 5xx, so DATEV may
+  already hold the edit. It is **never retried automatically** (DokAbRev/DMS would keep a second
+  revision); the result carries `backup_path` and `new_file_id`. A 4xx/401/license/not-sent PUT stays `error`.
+- `-k` (self-signed TLS) trust is **all-or-nothing**: there is no pinning. It is enabled for loopback
+  hosts, the built-in default host and any host with `verify_tls: false`; SSO (Negotiate) then runs
+  over an unverified channel, so use it only on a trusted internal network.
+- Response size is **not capped** (only curl's 30 s `--max-time` bounds a call); the DATEV server is
+  assumed to be trusted.
+- The `urllib` transport (`make_urllib_transport`, Basic auth) exists for the standalone probe only; it
+  does not follow redirects, but it does not enforce https either (plain `http://` is accepted; any other
+  scheme such as `file://`, `ftp://` or `data:` is refused as `DatevNotSent` before any I/O). It applies the
+  same pre-flight checks as the curl transport (method, URL, header names and values; also an ASCII-only URL
+  and latin-1 header values, which is all `http.client` can encode), so an invalid request is `DatevNotSent`
+  and never `DatevMaybeCreated`. The in-app path always uses curl.
+- **Proxy environment variables are inherited, by design.** `curl.exe` honours `HTTPS_PROXY` / `https_proxy`
+  (also `ALL_PROXY` / `all_proxy`, and `NO_PROXY`) from the environment of the process, and `urllib` honours the same variables. A terminal
+  server may require a proxy, so the transports do not pass `--noproxy '*'`. A proxy therefore sees the
+  target host and, with `-k` / `verify_tls: false`, can man-in-the-middle the TLS session: keep these
+  variables unset (or `NO_PROXY` including the DATEV host) unless a proxy is really intended.
+- `curl` is called with `--globoff`, so `{}` / `[]` in a URL are never expanded into several requests, and
+  `build_curl_args` refuses control characters (CR, LF, NUL, ...) in the method, URL, header values and
+  file paths as `DatevNotSent`. Such a refusal is deterministic: `with_get_retry` does not retry it.
+- Without a SID link between the Windows user and a DATEV user (common on terminal servers), the
+  document `user` falls back to the first active DATEV user, and checkout ownership is decided by the
+  Windows session user name only.
+- Verdict `backup_failed` (additive): nothing is written to DATEV when the local backup could not be written.
 - Vendor OpenAPI specs are vendor IP and are deliberately not part of this repository.
+
+## Diagnostics and privacy
+
+`DatevService` writes always-on diagnostic breadcrumbs through `datev._log.diag` (the host persists them,
+e.g. as `belegtool_diag.log`, bounded in size). The checkout-ownership lines intentionally contain the
+**Windows user name, computer name and SID, the DATEV user names/ids and the checkout computer** - they are
+the evidence needed to diagnose checkout ownership on terminal servers. Treat that log as personal data and
+do not share it unredacted.
+
+`file_document` results: success is `ok: True` with `provenance`; the "created, unlinked" state (there is no
+`created_unlinked` key) is `ok: False, created: True, linked: False` plus `file_id`; an unknown outcome is
+`ok: False, maybe_created: True` plus `file_id`. `created` / `linked` therefore only ever appear together,
+and only for a known creation.
+
+A created-but-unlinked filing (`file_document` returns `ok: False, created: True, linked: False` with a
+`file_id`) means the document EXISTS in DATEV: callers must not file it again. `created` stays reserved
+for a known creation (the server answered 2xx).
+
+**Unknown outcome (`maybe_created`).** curl does not retry at all; the Python wrapper `with_get_retry` retries GET/HEAD once (curl and urllib transports alike, including `http.client` errors such as a bad status line or a truncated body); a write is never re-sent. If
+`POST /documents` times out, fails in transport or answers 5xx, `file_document` returns
+`{"ok": False, "maybe_created": True, "file_id": ..., "error": "... möglicherweise angelegt – in DATEV
+prüfen ..."}` (the client raises `DatevMaybeCreated`). The document may exist: check in DATEV before
+filing again; there is no automatic retry. 4xx/3xx/401/license answers are plain `DatevError`s (nothing
+was created); a 5xx counts as a licence answer only with DATEV's recorded text ("No License found ... K0001928"), any other 5xx
+(even one mentioning "license") stays an unknown outcome. Licence hints match whole words only. A document id is accepted only as a GUID (body or `Location`), else the filing is
+"created, unlinked". An `error`/`error_description` is an error envelope only when truthy
+(`"error": null` is not), and a valid `id` wins. DATEV ids must be integers in 1..2**63-1, with one
+exception: `folder_id` / `register_id` also accept `0` (no spec or live answer says either way, the docs
+only show 177 / 461; only the certainly invalid - bool, float, negative, > int64, non-ASCII digits - is
+rejected). Every caller-supplied input is validated before the upload, so a bad value leaves no orphan
+file: `domain_id` / `folder_id` / `register_id`, `client_guid` / `user_guid` (GUIDs), `description` and
+`structure_name` (non-empty strings), `pdf_bytes` (non-empty bytes-like), `document_date` (ISO
+`YYYY-MM-DD`, optionally with `THH:MM:SS`), `fiscal_year` (1..9999) and `fiscal_month` (1..12, only
+together with a year); an invalid value raises `DatevError` from `file_document` instead of being
+dropped. The file id the server returns for the upload cannot be checked before that upload; it is
+validated right after it, before the create. A valid `Location` still links a created document
+whose body is unparseable.
+
+**Orphan uploads.** `POST /document-files` and `POST /documents` / `PUT structure-item` are separate calls and
+DokAb has no rollback: if the upload succeeded and the following create or `PUT` fails, the uploaded file
+stays on the server unreferenced (the results carry `file_id` / `new_file_id` so a caller can report it).
+
+**Write-back backup.** `DatevService.writeback` writes the backup atomically (temp file in the same folder,
+fsync, `os.replace`): a failed refresh never truncates the previous backup of the same document. If the
+backup cannot be written (an `OSError`, including the atomic path, or an unusable `backup_dir` such as a NUL
+or non-string value) the verdict is `backup_failed` and nothing is uploaded or `PUT`; `backup_dir=None`/`''`
+means no backup is requested. Every successful write-back keeps its own backup
+`datev_backup_<doc-guid>_<file_id>.pdf` (the file id changes with each write-back, so older backups are not
+replaced: they are the undo history of a revision-less DokAb). Nothing prunes them; deleting old ones is the
+caller's job. An empty
+`edited_bytes` is refused (verdict `error`). A `RecursionError` from a hostile, deeply nested error body is
+classified like any other `DatevError`; error messages carry at most 500 characters of the body (the full
+text stays in `DatevError.body`).
+
+**Diagnostics sink.** `datev._log.diag` is a no-op until the host installs a sink with
+`datev._log.set_diag(fn)` (`fn(msg: str) -> None`; `None` removes it); a failing sink is swallowed.
+`DatevConfig.password` is excluded from `repr()`.
 
 ## Trademark notice
 

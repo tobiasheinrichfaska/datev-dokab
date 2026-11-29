@@ -22,16 +22,45 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-from datetime import datetime
+import tempfile
+from datetime import date, datetime
 
 from ._log import diag, logger
 from .provenance import parse_checkout_path
-from .types import program_keeps_revisions
-from .writeback import CHECKED_OUT_SELF, LOCKED, OK, decide_save_back
+from .client import MAX_ID, _ascii_id
+from .types import (DatevAuthError, DatevError, DatevLicenseError, DatevMaybeCreated,
+                    DatevNotSent, DatevUnparseableResponse, program_keeps_revisions, shown)
+from .writeback import _GUID_RE, CHECKED_OUT_SELF, LOCKED, OK, decide_save_back
 
 
 def sha256(data) -> str:
     return hashlib.sha256(data or b"").hexdigest()
+
+
+def _write_backup_atomic(path, data):
+    """Write ``data`` to ``path`` atomically: a temp file in the SAME directory (so ``os.replace`` is
+    a rename, not a copy), flushed + fsynced, then swapped in. A failure at any point removes the
+    temp file and re-raises; an existing backup of the same name is never truncated or half-written
+    (the only undo on revision-less DokAb must not be destroyed by a failed refresh)."""
+    directory = os.path.dirname(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(prefix=os.path.basename(path) + ".", suffix=".tmp", dir=directory)
+    try:
+        try:
+            f = os.fdopen(fd, "wb")
+        except BaseException:
+            os.close(fd)           # fdopen failed: the raw handle would otherwise block removal (Windows)
+            raise
+        with f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def _now_iso():
@@ -46,13 +75,19 @@ def pick_connection_user(users, my_sid=None):
 
     Accepts either the raw SCIM envelope (``{resources:[...]}``) or a plain list."""
     resources = users.get("resources", users) if isinstance(users, dict) else users
+    if not isinstance(resources, list):     # 5 / "x" / {"resources": 7}: no usable rows
+        return None
     parsed = []
-    for u in (resources or []):
+    for u in resources:
         if not isinstance(u, dict):
             continue
         sid = ((u.get("linked_windows_identity") or {}).get("value")
                if isinstance(u.get("linked_windows_identity"), dict) else None)
+        if not isinstance(sid, str):
+            sid = None
         active = u.get("active", True)
+        if isinstance(active, str):          # "false"/"0"/"no" must not count as truthy
+            active = active.strip().lower() not in ("false", "0", "no", "")
         if u.get("is_deleted"):
             active = False
         parsed.append({"id": u.get("id"), "name": u.get("display_name") or u.get("name"),
@@ -67,6 +102,12 @@ def pick_connection_user(users, my_sid=None):
     return None
 
 
+def _text_of(value):
+    """A stripped string, or "" for anything that is not a ``str`` (a hostile/odd server may answer a
+    number, list or dict where a name belongs): element-level shape surprises must not raise."""
+    return value.strip() if isinstance(value, str) else ""
+
+
 def checkout_label(doc):
     """A human label of WHO has the document checked out, from a ``get_document`` response, or
     None. The DMS document carries ``checkout_user`` (a User ``{name, id}``) + ``checkout_computer``
@@ -75,9 +116,8 @@ def checkout_label(doc):
     if not isinstance(doc, dict) or not doc.get("checked_out"):
         return None
     user = doc.get("checkout_user")
-    name = (user.get("name") if isinstance(user, dict) else None) or ""
-    computer = doc.get("checkout_computer") or ""
-    name, computer = name.strip(), str(computer).strip()
+    name = _text_of(user.get("name") if isinstance(user, dict) else None)
+    computer = str(doc.get("checkout_computer") or "").strip()
     if name and computer:
         return f"{name} ({computer})"
     return name or computer or None
@@ -114,7 +154,8 @@ def is_my_checkout(doc, *, my_machine, my_user, my_dms_id=None):
     m = re.search(r"\(([^)]+)\)", cc)
     sess_user = m.group(1).strip() if m else ""
     same_session_user = bool(my_user) and sess_user.lower() == str(my_user).lower()
-    cu = doc.get("checkout_user") or {}
+    cu = doc.get("checkout_user")
+    cu = cu if isinstance(cu, dict) else {}
     same_dms_user = (bool(my_dms_id) and cu.get("id") is not None
                      and str(cu.get("id")).strip().lower() == str(my_dms_id).strip().lower())
     return same_session_user or same_dms_user
@@ -124,14 +165,15 @@ def _parse_folders(folders):
     """Defensive: normalize a domain's folders (+ nested registers) into
     ``[{id, name, registers:[{id, name}]}]``. Tolerates missing/oddly-named keys."""
     out = []
-    for f in (folders or []):
+    for f in (folders if isinstance(folders, list) else []):
         if not isinstance(f, dict) or f.get("id") is None:
             continue
         regs = []
-        for r in (f.get("registers") or f.get("register") or []):
+        rows = f.get("registers") or f.get("register") or []
+        for r in (rows if isinstance(rows, list) else []):
             if isinstance(r, dict) and r.get("id") is not None:
-                regs.append({"id": r["id"], "name": (r.get("name") or "").strip()})
-        out.append({"id": f["id"], "name": (f.get("name") or "").strip(), "registers": regs})
+                regs.append({"id": r["id"], "name": _text_of(r.get("name"))})
+        out.append({"id": f["id"], "name": _text_of(f.get("name")), "registers": regs})
     return out
 
 
@@ -145,46 +187,99 @@ def build_create_payload(*, file_id, client_guid, description, user_guid, domain
     placement; ``receipt_date`` (Belegdatum, the document's own date); ``year``/``month`` (the
     Veranlagungszeitraum/-monat, ints). ``created`` sets the structure-item technical dates
     (default now)."""
-    when = created or _now_iso()
+    # Everything caller-supplied is validated HERE, and file_document builds the payload once before
+    # the upload, so a bad value is an error instead of an orphan file on a rollback-less server.
+    when = _checked_date(created) or _now_iso()
+    for what, text in (("Bezeichnung", description), ("Dateiname", structure_name)):
+        if not isinstance(text, str) or not text.strip():
+            raise DatevError(f"Ungültige Angabe {what}: {shown(text)}")
+    file_no = _ascii_id(file_id, "document_file_id", label="Datei-ID")
+    for what, guid in (("client_guid", client_guid), ("user_guid", user_guid)):
+        if not isinstance(guid, str) or not _GUID_RE.fullmatch(guid):
+            raise DatevError(f"Ungültige {what}: {shown(guid)}")
+    domain = _ascii_id(domain_id, "domain_id", label="Domänen-ID")
+    # 0 is accepted for the placements (round 8, R8-8): no spec and no live answer say either way (the
+    # docs show 177 / 461 only), so only the CERTAINLY invalid is rejected; the ids come from the
+    # server's own placement list. Domain / file / structure ids keep >= 1 (1 is the documented domain).
+    folder = None if folder_id is None else _ascii_id(folder_id, "folder_id", minimum=0,
+                                                       label="Ordner-ID")
+    register = None if register_id is None else _ascii_id(register_id, "register_id", minimum=0,
+                                                           label="Register-ID")
+    receipt = _checked_date(receipt_date)
+    year, month = _checked_period(fiscal_year, fiscal_month)
     payload = {
         "class": {"id": 1},
         "correspondence_partner_guid": client_guid,
         "description": description,
-        "domain": {"id": int(domain_id)},
+        "domain": {"id": domain},
         "user": {"id": user_guid},
         "structure_items": [{
             "name": structure_name, "type": 1,
             "counter": 1, "parent_counter": 0,
             "creation_date": when, "last_modification_date": when,
-            "document_file_id": int(file_id),
+            "document_file_id": file_no,
         }],
     }
-    if folder_id is not None:
-        payload["folder"] = {"id": int(folder_id)}
-    if register_id is not None:
-        payload["register"] = {"id": int(register_id)}
-    if receipt_date:
-        payload["receipt_date"] = receipt_date  # DATEV "date of the receipt or the document"
-    _apply_fiscal_period(payload, fiscal_year, fiscal_month)
+    if folder is not None:
+        payload["folder"] = {"id": folder}
+    if register is not None:
+        payload["register"] = {"id": register}
+    if receipt:
+        payload["receipt_date"] = receipt  # DATEV "date of the receipt or the document"
+    if year is not None:
+        payload["year"] = year
+    if month is not None:          # _checked_period guarantees a year whenever there is a month
+        payload["month"] = month
     return payload
 
 
-def _apply_fiscal_period(payload, year, month):
-    """Set the Veranlagungszeitraum on the DocumentCreate body. The DATEV DMS Document spec
-    names these ``year`` (int32, "Year of the assessment basis") and ``month`` (int16, "Month
-    of the assessment") — set each only when given (a year without a month is valid; a month
-    alone is meaningless on its own and dropped)."""
-    if year in (None, ""):
-        return
-    try:
-        payload["year"] = int(year)
-    except (TypeError, ValueError):
-        return
-    if month not in (None, ""):
+_DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:T([0-9]{2}):([0-9]{2}):([0-9]{2}))?")
+_YEAR_RE = re.compile(r"[0-9]{1,4}")
+
+
+def _checked_date(value):
+    """``None``/``''`` = not given; otherwise an ISO ``YYYY-MM-DD`` calendar date (optionally with a
+    ``THH:MM:SS`` time, as the host/DATEV use it) as str, or a ``datetime.date``; anything else is a ``DatevError`` (never sent to the server to fail there)."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, date) and not isinstance(value, datetime):
+        return value.isoformat()
+    m = isinstance(value, str) and _DATE_RE.fullmatch(value)
+    # explicit clock check: 3.14's fromisoformat accepts T24:00:00 (3.12/3.13 do not)
+    if m and (m.group(1) is None or (int(m.group(1)) <= 23 and int(m.group(2)) <= 59
+                                     and int(m.group(3)) <= 59)):
         try:
-            payload["month"] = int(month)
-        except (TypeError, ValueError):
+            datetime.fromisoformat(value)
+            return value
+        except ValueError:
             pass
+    raise DatevError(f"Ungültiges Belegdatum: {shown(value)}")
+
+
+def _checked_int(value, what, low, high):
+    """An int (never bool) or a short ASCII digit string within ``low..high``, else ``DatevError``."""
+    number = None
+    if isinstance(value, bool):
+        pass
+    elif isinstance(value, int):
+        number = value
+    elif isinstance(value, str) and _YEAR_RE.fullmatch(value):
+        number = int(value)
+    if number is None or not low <= number <= high:
+        raise DatevError(f"Ungültige Angabe {what}: {shown(value)}")
+    return number
+
+
+def _checked_period(year, month):
+    """The Veranlagungszeitraum: DATEV ``year`` (1..9999) and ``month`` (1..12), each ``None``/``''``
+    when not given. An invalid value raises ``DatevError`` (filing without the year silently would be
+    a data error), and so does a month without a year (meaningless on its own; it used to be dropped
+    silently, the host UI blocks that combination anyway)."""
+    year = None if year in (None, "") else _checked_int(year, "Veranlagungsjahr", 1, 9999)
+    month = None if month in (None, "") else _checked_int(month, "Veranlagungsmonat", 1, 12)
+    if month is not None and year is None:
+        raise DatevError("Veranlagungsmonat ohne Veranlagungsjahr")
+    return year, month
 
 
 def _structure_items_list(structure_items):
@@ -195,12 +290,20 @@ def _structure_items_list(structure_items):
     return [it for it in (items or []) if isinstance(it, dict) and it.get("id") is not None]
 
 
+def _same_id(a, b):
+    """Ids compare equal across the int / numeric-string representations DATEVconnect mixes
+    (``document_file_id`` is an int, other ids arrive as numeric strings)."""
+    if a is None or b is None or isinstance(a, bool) or isinstance(b, bool):
+        return False
+    return a == b or str(a).strip() == str(b).strip()
+
+
 def structure_item_id_for_file(structure_items, file_id):
     """The STABLE structure-item id whose ``document_file_id`` matches the checkout path's
     ``file_id`` — the durable PUT handle (``document_file_id`` changes per version, the
     structure-item id does not). Accepts the SCIM-ish envelope or a plain list. None if absent."""
     for it in _structure_items_list(structure_items):
-        if it.get("document_file_id") == file_id:
+        if _same_id(it.get("document_file_id"), file_id):
             return it["id"]
     return None
 
@@ -219,7 +322,7 @@ def resolve_structure_item(structure_items, path_file_id=None):
     chosen = None
     if path_file_id is not None:
         for it in items:
-            if it.get("document_file_id") == path_file_id:
+            if _same_id(it.get("document_file_id"), path_file_id):
                 chosen = it
                 break
     if chosen is None and len(items) == 1:
@@ -235,7 +338,7 @@ class DatevService:
 
     def __init__(self, client, feature=None, my_sid=None, base_url=None):
         self._client = client
-        self.feature = feature
+        self.feature = feature if isinstance(feature, str) else None   # /info said 5 / ["DMS"]: unknown
         self._my_sid = my_sid
         self._base_url = base_url
 
@@ -248,7 +351,7 @@ class DatevService:
         (``dms_base_url`` override, else the loopback default)."""
         base = None
         if client is None:
-            from .config import dms_base_url, self_signed_allowed, load_config
+            from .config import dms_base_url, self_signed_allowed, load_config, validate_base_url
             from .transport import make_curl_sso_transport
             from .client import DatevConnectClient
             from .types import DatevConfig
@@ -257,11 +360,25 @@ class DatevService:
             # was previously IGNORED here — connect() only ever read the settings override, so
             # a shipped datev.config.json never took effect (v3.10.0 bug). dms_base_url() pins
             # the /datev/api/dms/v2 path onto whichever host:port wins.
-            file_cfg = load_config()
             override = (settings or {}).get("dms_base_url")
+            try:
+                file_cfg = load_config()
+            except DatevError:
+                if not override:
+                    raise            # the file is the only source: fail loudly, never a silent default
+                # A settings override decides the host; a broken file must not block it. Without
+                # file settings verify_tls falls to its defaults (self-signed only for loopback).
+                logger.warning("[datev] unusable datev.config.json ignored: settings override wins",
+                               exc_info=True)
+                file_cfg = {}
             if override:
+                validate_base_url(override)          # DatevError, never urlparse's ValueError
                 base = dms_base_url({"base_url": override})
             else:
+                # ``null`` / absent = not configured; any other value (false, 0, "", [] ...) is an
+                # unusable one and must fail loudly, never fall back silently (R11-3)
+                if file_cfg.get("base_url") is not None:
+                    validate_base_url(file_cfg["base_url"])
                 base = dms_base_url(file_cfg)  # honour the file's base_url (else default)
             allow_self_signed = self_signed_allowed(file_cfg, base)
             cfg = DatevConfig(base_url=base, allow_self_signed=allow_self_signed)
@@ -320,10 +437,13 @@ class DatevService:
             if chosen:
                 prov["structure_item_id"] = chosen["id"]
                 dfid = chosen.get("document_file_id")
-                if isinstance(dfid, str) and dfid.strip().lstrip("-").isdigit():
-                    dfid = int(dfid)
+                if isinstance(dfid, str) and re.fullmatch(r"-?[0-9]{1,19}", dfid.strip()):
+                    dfid = int(dfid)       # (bounded: "--5" / a 5000-digit string never reach int(): R10-5)
                 if isinstance(dfid, int) and not isinstance(dfid, bool):
-                    prov["file_id"] = dfid  # the REAL server file id (path number may be a working copy)
+                    if 1 <= dfid <= MAX_ID:
+                        prov["file_id"] = dfid  # the REAL server file id (path number may be a working copy)
+                    else:   # 0 / negative / > int64: keep the (valid) path id, never persist garbage
+                        logger.warning("[datev] ignoring invalid server document_file_id %s", shown(dfid))
             diag(f"[datev] resolved: file_id={prov['file_id']!r} (path={file_id!r}) "
                  f"structure_item_id={prov['structure_item_id']!r}")
         except Exception:
@@ -337,7 +457,16 @@ class DatevService:
         Re-reads the server NOW, runs ``decide_save_back`` against the open-time baseline,
         and only on verdict ``ok`` performs upload + ``PUT structure-item`` (after backing up
         the just-fetched server bytes locally — the only undo on revision-less DokAb).
+        If a requested backup cannot be written the verdict is ``backup_failed`` and NOTHING is
+        written to DATEV. ``backup_dir=None``/``''`` means no backup is requested (the overwrite still
+        happens; the in-app host always passes a directory). Each successful write-back adds its own
+        ``datev_backup_<doc>_<file_id>.pdf`` (the name carries the file id, which changes with every
+        write-back): the backups are the undo history and are never pruned here - that is the caller's job.
         Returns ``{ok, verdict, ...}``; any non-ok verdict means: do a filesystem save instead."""
+        if not edited_bytes:       # never overwrite a DATEV document with an empty file
+            return {"ok": False, "verdict": "error", "error": "Keine Daten zum Zurückschreiben."}
+        if not isinstance(provenance, dict) or not isinstance(baseline, dict):
+            return {"ok": False, "verdict": "error", "error": "Ungültige Herkunftsdaten."}   # R11-5
         doc_guid = provenance.get("doc_guid")
         file_id = provenance.get("file_id")
         sid = provenance.get("structure_item_id")
@@ -355,14 +484,24 @@ class DatevService:
         #   • checked out by ME → CHECKED_OUT_SELF: the API write-back is impossible, the caller saves
         #     the local working copy and the user checks it in via DATEV (the native DokOrg flow);
         #   • not checked out → the guarded in-place API write-back below.
-        checked_out_by_other = checked_out_now and not self._is_my_checkout(doc)
+        mine = False
+        if checked_out_now:
+            try:
+                mine = self._is_my_checkout(doc)
+            except Exception:       # a hostile /users answer: conservative "not mine" -> LOCKED
+                logger.warning("[datev] checkout ownership check failed", exc_info=True)
+        checked_out_by_other = checked_out_now and not mine
         if checked_out_now:
             verdict = LOCKED if checked_out_by_other else CHECKED_OUT_SELF
             diag(f"[datev] writeback: checked_out=True by_other={checked_out_by_other} "
                  f"checkout_computer={doc.get('checkout_computer')!r} → verdict={verdict}")
             out = {"ok": False, "verdict": verdict}
             if verdict == LOCKED:
-                out["checkout_by"] = checkout_label(doc)  # WHO has it (another user)
+                try:
+                    out["checkout_by"] = checkout_label(doc)  # WHO has it (another user)
+                except Exception:       # a hostile answer must not turn LOCKED into an error
+                    logger.warning("[datev] checkout label failed", exc_info=True)
+                    out["checkout_by"] = None
             return out
         try:
             remote_bytes = self._client.get_document_file(file_id)
@@ -384,7 +523,6 @@ class DatevService:
         backup_path = None
         if backup_dir:
             try:
-                os.makedirs(backup_dir, exist_ok=True)
                 # Defense-in-depth: this is a reusable service — never let a doc_guid /
                 # file_id from a (possibly crafted) provenance inject path separators into
                 # the backup filename. Keep only hex/dash/digits; the result stays inside
@@ -393,19 +531,46 @@ class DatevService:
                 safe_fid = re.sub(r"[^0-9]", "", str(file_id)) or "f"
                 backup_path = os.path.join(
                     backup_dir, f"datev_backup_{safe_guid}_{safe_fid}.pdf")
-                with open(backup_path, "wb") as f:
-                    f.write(remote_bytes or b"")
-            except OSError:
-                backup_path = None
+                # (the path is built - and type-checked - BEFORE the directory is created, so a
+                # bytes/int/odd ``backup_dir`` fails without leaving a stray directory behind: R10-3)
+                os.makedirs(backup_dir, exist_ok=True)
+                _write_backup_atomic(backup_path, remote_bytes or b"")
+            except (OSError, ValueError, TypeError) as e:
+                # (ValueError/TypeError: a NUL or non-str ``backup_dir`` from a buggy caller)
+                # No local undo copy => the (revision-less) overwrite would be irreversible:
+                # abort BEFORE anything is uploaded; the caller falls back to a local save.
+                logger.warning("[datev] writeback backup failed - aborting", exc_info=True)
+                return {"ok": False, "verdict": "backup_failed", "error": str(e)}
         # The guard has passed; the upload + PUT are the only steps that actually overwrite.
         # A mid-write network/HTTP/license error (or a non-int sid from a crafted provenance)
         # must surface as a clean verdict, NOT an unhandled exception across the JS bridge —
         # the local backup above is already written, so the user can still recover + save local.
         try:
+            # validate BEFORE the upload so a bad id never leaves an orphan file on the server
+            _ascii_id(sid, "structure_item_id")
             new_file_id = self._client.upload_document_file(edited_bytes)
+        except Exception as e:
+            return {"ok": False, "verdict": "error", "error": str(e),
+                    "backup_path": backup_path}
+        try:
             res = self._client.update_structure_item(doc_guid, sid, new_file_id,
                                                       revision_comment=comment)
         except Exception as e:
+            # The PUT may have left and been applied (timeout / reset / 5xx): the outcome is
+            # unknown -> 'maybe_written'. NO automatic retry (DokAbRev/DMS would keep a 2nd
+            # revision). A 4xx, 401, license error or a request that never left stays 'error'.
+            status = getattr(e, "status", None)
+            # (DatevError, or a raw transport failure = OSError/TimeoutError, or a RecursionError
+            # from parsing a hostile error body; any other exception is a programming error and
+            # stays 'error')
+            maybe = (isinstance(e, (DatevError, OSError, RecursionError))
+                     and not isinstance(e, (DatevNotSent, DatevAuthError, DatevLicenseError))
+                     and (status is None or status >= 500))
+            if maybe:
+                return {"ok": False, "verdict": "maybe_written",
+                        "error": "DATEV hat die Änderung möglicherweise erhalten – in DATEV prüfen",
+                        "detail": str(e), "backup_path": backup_path,
+                        "new_file_id": new_file_id}
             return {"ok": False, "verdict": "error", "error": str(e),
                     "backup_path": backup_path}
         new_prov = dict(provenance)
@@ -442,15 +607,17 @@ class DatevService:
         ⇒ no safe target). Tolerates either a bare list or a ``{clients:[…]}`` envelope."""
         data = self._client.list_clients()
         rows = data.get("clients", data) if isinstance(data, dict) else data
+        if not isinstance(rows, list):     # 5 / {"clients": 5}: no usable rows
+            rows = []
         out = []
-        for c in (rows or []):
+        for c in rows:
             if not isinstance(c, dict):
                 continue
             guid = c.get("id") or c.get("guid")
             if not guid:
                 continue
             out.append({"guid": guid, "number": str(c.get("number") or "").strip(),
-                        "name": (c.get("name") or "").strip()})
+                        "name": _text_of(c.get("name"))})
         out.sort(key=lambda r: (r["number"], r["name"]))
         return out
 
@@ -466,14 +633,16 @@ class DatevService:
             logger.warning("[datev] list_domains failed", exc_info=True)
             return []
         domains = data.get("domains", data) if isinstance(data, dict) else data
-        for dom in (domains or []):
+        if not isinstance(domains, list):
+            domains = []
+        for dom in domains:
             if not isinstance(dom, dict):
                 continue
             if domain_id is not None and dom.get("id") not in (domain_id, str(domain_id)):
                 continue
             return _parse_folders(dom.get("folders") or dom.get("folder") or [])
         # no id match (or single untagged domain) → take the first domain's folders
-        first = next((d for d in (domains or []) if isinstance(d, dict)), None)
+        first = next((d for d in domains if isinstance(d, dict)), None)
         return _parse_folders((first or {}).get("folders") or (first or {}).get("folder") or [])
 
     def file_document(self, pdf_bytes, *, client_guid, description, domain_id=1,
@@ -483,29 +652,63 @@ class DatevService:
         ``{ok, provenance}`` where provenance connects the working doc to the new document.
         ``user_guid`` defaults to the SID-matched connection user. ``document_date`` (ISO) sets
         the ``receipt_date`` (Belegdatum); ``fiscal_year``/``fiscal_month`` carry the Veranlagungszeitraum."""
+        if not isinstance(pdf_bytes, (bytes, bytearray, memoryview)) or not len(pdf_bytes):
+            raise DatevError("Ungültige Angabe Dateiinhalt: leer oder keine Bytes")
         if user_guid is None:
             user = pick_connection_user(self._safe_users(), self._my_sid)
             if not user:
                 return {"ok": False, "error": "Kein gültiger DATEV-Benutzer gefunden."}
             user_guid = user["id"]
+        # Validate every caller-supplied id BEFORE the upload: a bad folder/register/domain id must
+        # not leave an orphan file on a revision-less server (the real file id is substituted below).
+        build_create_payload(
+            file_id=1, client_guid=client_guid, description=description, user_guid=user_guid,
+            domain_id=domain_id, folder_id=folder_id, register_id=register_id,
+            structure_name=structure_name, receipt_date=document_date,
+            fiscal_year=fiscal_year, fiscal_month=fiscal_month)
         file_id = self._client.upload_document_file(pdf_bytes)
         payload = build_create_payload(
             file_id=file_id, client_guid=client_guid, description=description,
             user_guid=user_guid, domain_id=domain_id, folder_id=folder_id,
             register_id=register_id, structure_name=structure_name,
             receipt_date=document_date, fiscal_year=fiscal_year, fiscal_month=fiscal_month)
-        created = self._client.create_document(payload)
+        try:
+            created = self._client.create_document(payload)
+        except DatevMaybeCreated as e:
+            # timeout / transport failure / 5xx AFTER the request left: the document MAY exist.
+            # New key (not ``created``, which stays reserved for a known creation).
+            return {"ok": False, "maybe_created": True, "file_id": file_id,
+                    "http_status": e.status,
+                    "error": "Dokument wurde möglicherweise angelegt – in DATEV prüfen, "
+                             f"bevor erneut abgelegt wird (Beleg: {description})."}
+        except DatevUnparseableResponse as e:
+            if e.status is not None and 200 <= e.status < 300:
+                # POST /documents answered 2xx but the body is unusable: the document EXISTS.
+                return self._created_unlinked(file_id, description, e.status)
+            raise
         new_guid = created.get("id")
+        if not new_guid:
+            # The upload + create went through, but the server named no document id (neither
+            # body nor Location): the document EXISTS yet cannot be linked.
+            return self._created_unlinked(file_id, description, created.get("http_status"))
         sid = None
-        if new_guid:
-            try:
-                sid = structure_item_id_for_file(
-                    self._client.list_structure_items(new_guid), file_id)
-            except Exception:
-                sid = None
+        try:
+            sid = structure_item_id_for_file(
+                self._client.list_structure_items(new_guid), file_id)
+        except Exception:
+            sid = None
         prov = {"doc_guid": new_guid, "file_id": file_id, "structure_item_id": sid,
                 "correspondence_partner_guid": client_guid, "source_name": structure_name}
         return {"ok": True, "provenance": prov, "http_status": created.get("http_status")}
+
+    @staticmethod
+    def _created_unlinked(file_id, description, http_status):
+        """The 'created, unlinked' state: the document exists in DATEV (DokAb has no rollback), so
+        the caller must NEVER file again; ``ok`` stays False so nothing adopts provenance."""
+        return {"ok": False, "created": True, "linked": False, "file_id": file_id,
+                "http_status": http_status,
+                "error": "Dokument wurde in DATEV angelegt, konnte aber nicht verknüpft werden - "
+                         f"NICHT erneut ablegen, in DATEV prüfen (Beleg: {description})."}
 
     def _safe_users(self):
         try:
@@ -524,18 +727,22 @@ class DatevService:
         match — from the host's field diagnostics."""
         my_machine, my_user = _local_identity()
         me_dms = pick_connection_user(self._safe_users(), self._my_sid) or {}
-        mine = is_my_checkout(doc, my_machine=my_machine, my_user=my_user,
-                              my_dms_id=me_dms.get("id"))
-        d = doc or {}
+        sid_match = (bool(me_dms.get("sid")) and bool(self._my_sid)
+                     and str(me_dms.get("sid")).lower() == str(self._my_sid).lower())
+        # The DMS id is an accept signal ONLY when the user was identified by SID. The
+        # first-active fallback is an arbitrary person (see pick_connection_user); treating their
+        # id as "me" would show someone else's checkout as my own.
+        my_dms_id = me_dms.get("id") if sid_match else None
+        mine = is_my_checkout(doc, my_machine=my_machine, my_user=my_user, my_dms_id=my_dms_id)
+        d = doc if isinstance(doc, dict) else {}
         cc = str(d.get("checkout_computer") or "")
         m = re.search(r"\(([^)]+)\)", cc)
         sess_user = m.group(1).strip() if m else ""
-        cu = d.get("checkout_user") or {}
+        cu = d.get("checkout_user")
+        cu = cu if isinstance(cu, dict) else {}
         same_session_user = bool(my_user) and sess_user.lower() == str(my_user).lower()
-        same_dms_user = (bool(me_dms.get("id")) and cu.get("id") is not None
-                         and str(cu.get("id")).strip().lower() == str(me_dms.get("id")).strip().lower())
-        sid_match = (bool(me_dms.get("sid")) and bool(self._my_sid)
-                     and str(me_dms.get("sid")).lower() == str(self._my_sid).lower())
+        same_dms_user = (bool(my_dms_id) and cu.get("id") is not None
+                         and str(cu.get("id")).strip().lower() == str(my_dms_id).strip().lower())
         diag("[datev] checkout ownership: mine=%s | CHECKOUT computer=%r session_user=%r "
              "user={name=%r id=%r is_deleted=%r} | ME computername=%r username=%r sid=%r "
              "conn_user={name=%r id=%r sid=%r via=%s} | same_session_user=%s same_dms_user=%s"

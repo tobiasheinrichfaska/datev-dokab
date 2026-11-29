@@ -160,23 +160,23 @@ def test_create_document_posts_json_body_and_returns_doc():
 
     def handler(method, url, headers, body):
         seen.update(method=method, ctype=headers.get("Content-Type"), body=body)
-        return _resp(obj={"id": "doc-guid", "change_date_time": "2026-06-27T10:00:00"})
+        return _resp(obj={"id": "0a0a0a01-0000-4000-8000-000000000001", "change_date_time": "2026-06-27T10:00:00"})
 
     cli, _ = _client(handler)
     payload = {"class": {"id": 1}, "correspondence_partner_guid": "g-2",
                "structure_items": [{"name": "x.pdf", "type": 1, "document_file_id": 1489}]}
     doc = cli.create_document(payload)
-    assert doc["id"] == "doc-guid"
+    assert doc["id"] == "0a0a0a01-0000-4000-8000-000000000001"
     assert seen["method"] == "POST" and seen["ctype"] == "application/json"
     assert json.loads(seen["body"])["correspondence_partner_guid"] == "g-2"
 
 
 def test_create_document_recovers_id_from_location_when_body_empty():
     # the live server may answer 201 + empty body + Location header (no JSON id).
-    loc = "https://h/v2/documents/doc-guid-xyz"
+    loc = "https://h/v2/documents/0a0a0a01-0000-4000-8000-000000000002"
     cli, _ = _client(lambda *a: _resp(201, body=b"", headers={"location": loc}))
     doc = cli.create_document({"class": {"id": 1}})
-    assert doc["id"] == "doc-guid-xyz" and doc["http_status"] == 201 and doc["location"] == loc
+    assert doc["id"] == "0a0a0a01-0000-4000-8000-000000000002" and doc["http_status"] == 201 and doc["location"] == loc
 
 
 def test_create_document_license_error_maps():
