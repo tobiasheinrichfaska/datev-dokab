@@ -54,7 +54,7 @@ def test_the_derived_bases_come_only_from_a_validated_value():
     assert iam_base_url(dms) == "https://dokab.example:58452/datev/api/iam/v1"
 
 
-ALPHABET = list("ab-_.:/?#@[]%\;0129 \t＠／？＃：﹫℀İk") + ["K", "ä"]
+ALPHABET = list("ab-_.:/?#@[]%\\;0129 \t＠／？＃：﹫℀İk") + ["K", "ä"]
 
 
 def test_hostile_alphabet_accept_path_never_changes_the_host_and_has_no_userinfo():
