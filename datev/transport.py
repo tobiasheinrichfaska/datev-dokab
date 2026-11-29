@@ -69,7 +69,16 @@ def make_urllib_transport(allow_self_signed=False, timeout=30):
             # and a failed POST /documents becomes DatevMaybeCreated.
             raise DatevError(f"Transportfehler: {type(e).__name__}") from e
 
-    return with_get_retry(transport)
+    retrying = with_get_retry(transport)
+
+    def checked(method, url, headers, body=None):
+        # (R16-I3) urllib's default opener also reads file:// (a local file), ftp:// and data:. Only http(s) is a DATEV
+        # transport; refuse the rest before any I/O and outside the GET retry. (http stays: the probe uses loopback.)
+        if not isinstance(url, str) or not url.lower().startswith(("http://", "https://")):
+            raise DatevNotSent("Anfrage nicht gesendet: ungültige Adresse (nur http:// oder https://).")
+        return retrying(method, url, headers, body)
+
+    return checked
 
 
 def parse_header_dump(text):
