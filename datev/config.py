@@ -116,23 +116,42 @@ def _cut(s, n=_HINT_MAX):
     return s if len(s) <= n else s[:n] + "…"
 
 
+_HINT_SCHEMES = ("https", "http", "ftp", "ftps")
+
+
+def _safe_host(candidate):
+    """``candidate`` if it is a plain hostname / bracketed IPv6 literal (hostname characters only, non-empty
+    labels), else ``None``: the only text of a rejected URL that may ever be echoed after an ``@`` (R14-1)."""
+    if candidate.startswith("[") and candidate.endswith("]"):
+        inner = candidate[1:-1]
+        return candidate if inner and all(c in "0123456789abcdefABCDEF:." for c in inner) else None
+    host = candidate[:-1] if candidate.endswith(".") else candidate
+    labels = host.split(".")
+    ok = all(lb and all(c.isascii() and (c.isalnum() or c in "-_") for c in lb) for lb in labels)
+    return candidate if ok else None
+
+
 def _url_hint(raw):
-    """What of a rejected base_url may appear in an error message or a log (R12-1): ``scheme://host``
-    and nothing else. Never the userinfo (``user:password@``), the path, the query, or urlparse's own
-    text (a ``user:pw/x@host`` value leaves part of the password in the "port" it complains about)."""
+    """What of a rejected base_url may appear in an error message or a log (R12-1, R14-1): ``scheme://host``
+    and nothing else. Never the userinfo (``user:password@``), the path, the query, or urlparse's own text.
+    Whenever the raw value contains an ``@`` ANY text before the LAST ``@`` may be (part of) a password, however
+    urlparse split it ('/', '?', '#' or '@' inside the password move the netloc boundary), so the host comes
+    ONLY from the text after the last ``@`` (cut at the first '/', '?' or '#', port dropped) and only if that is
+    a valid hostname; otherwise a fixed placeholder."""
     try:
         p = urlparse(raw)
         host = p.hostname
     except ValueError:
         return "<Adresse nicht lesbar>"
-    if "@" in raw and "@" not in p.netloc:
-        # A '/', '?' or '#' inside the userinfo ends urlparse's netloc EARLY: ``https://u:pa/ss@host`` or
-        # ``https://pa?ss@host`` would show "pa" as the host. Never show anything before an '@' (R13-I1):
-        # only the text after the LAST '@', cut at the first path boundary, reduced to hostname characters.
+    if "@" in raw:
         tail = re.split(r"[/?#]", raw.rsplit("@", 1)[-1], maxsplit=1)[0]
-        tail = tail.rsplit(":", 1)[0] if not tail.endswith("]") else tail
-        tail = "".join(c for c in tail if c.isalnum() or c in "-_.[]:")
-        return f"<Zugangsdaten entfernt>://{_cut(tail)}" if tail else "<Zugangsdaten entfernt>"
+        if not tail.endswith("]") and ":" in tail:
+            tail = tail.rsplit(":", 1)[0]
+        safe = _safe_host(tail) if tail else None
+        scheme = p.scheme if raw.lower().startswith(p.scheme.lower() + "://") and p.scheme.lower() in _HINT_SCHEMES else None
+        if safe is None:
+            return "<Zugangsdaten entfernt>"
+        return f"{scheme.lower() if scheme else '<Zugangsdaten entfernt>'}://{_cut(safe.lower())}"
     if not host:
         return "<kein Host>"
     return f"{_cut(p.scheme)}://{_cut(host)}"
