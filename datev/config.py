@@ -38,8 +38,11 @@ def basis_dir():
     if getattr(sys, "frozen", False):
         return Path(sys.executable).parent
     override = os.environ.get("DATEV_CONFIG_DIR")
-    if override:
-        return Path(override)
+    if override:                      # (K1) an empty value counts as unset; a set one must exist
+        d = Path(override)
+        if not d.is_dir():
+            raise DatevError("DATEV_CONFIG_DIR verweist auf keinen vorhandenen Ordner.")
+        return d
     return Path(__file__).resolve().parent.parent
 
 
@@ -103,9 +106,11 @@ def is_loopback(base_url):
 
 def resolve_auth_mode(cfg):
     """Explicit ``auth`` wins; else Basic when a user is configured, else SSO ."""
-    a = str((cfg or {}).get("auth") or "").lower()
+    a = str((cfg or {}).get("auth") or "").strip().lower()
     if a in ("sso", "basic"):
         return a
+    if a:                             # (K4) an unknown explicit value is never guessed
+        raise DatevError("Ungültiger Wert für 'auth': erlaubt sind 'sso' und 'basic'.")
     return "basic" if (cfg or {}).get("user") else "sso"
 
 
@@ -229,7 +234,8 @@ def validate_base_url(raw):
             host = host[:-1]
         for label in host.split("."):
             if (not label or label.startswith("-")
-                    or not all(c.isalnum() or c in "-_" for c in label)):
+                    or label.endswith("-")
+                    or not all((c.isascii() and c.isalnum()) or c in "-_" for c in label)):
                 raise DatevError(f"Ungültige DATEV-Adresse {_url_hint(raw)}: ungültiger Hostname.")
     return f"{p.scheme}://{p.netloc}"
 

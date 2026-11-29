@@ -205,7 +205,7 @@ def parse_write_out(text):
 
 
 def build_curl_args(method, url, headers, allow_self_signed, out_path, body_path=None,
-                    header_path=None, curl=None):
+                    header_path=None, curl=None, max_time=30):
     """Pure: the curl command line for one SSO request.
     ``--negotiate -u :`` authenticates as the current Windows user; ``--http1.1`` avoids the
     HTTP/2 framing errors that show up as ``http_code 000`` on large bodies (the big documents
@@ -225,10 +225,13 @@ def build_curl_args(method, url, headers, allow_self_signed, out_path, body_path
     # HEAD is ``-I`` (``-X HEAD`` makes curl wait for a body the server never sends -> rc 18);
     # ``-I`` writes the headers into the ``-o`` file, which the transport discards for HEAD.
     verb = ["-I"] if method.upper() == "HEAD" else ["-X", method]
-    args = [curl, "-sS", "--proto", "=https", "--proto-redir", "=https",
+    if isinstance(max_time, bool) or not isinstance(max_time, (int, float)) or not max_time > 0:
+        _refuse("max_time")
+    args = [curl, "-q",      # (T2) FIRST argument: never read _curlrc/.curlrc (a planted file could add options)
+            "-sS", "--proto", "=https", "--proto-redir", "=https",
             "--http1.1", "--negotiate", "-u", ":",
             "--globoff",      # (R16-2) no {a,b} / [1-3] expansion: one URL is one request
-            "--connect-timeout", "15", "--max-time", "30",
+            "--connect-timeout", "15", "--max-time", f"{max_time:g}",
             "--compressed", *verb, "-w", WRITE_OUT, "-o", out_path]
     # No curl --retry: its HTTP-5xx rules differ per curl version (a 503 on GET was not retried by
     # the CI runners' curl) and it would re-POST a request that may already be committed
@@ -295,6 +298,9 @@ def make_curl_sso_transport(allow_self_signed=False, timeout=40, curl=None):
     # re-drains its pipes after killing curl and can block forever if a handle survives; with
     # files there is nothing to drain, so a hung call is killed and surfaced cleanly. timeout (40)
     # > curl's --max-time (30) so curl normally self-reports first; this is the hard backstop.
+    # (T1) curl's --max-time is derived from ``timeout`` and stays below it (the Python wait is the backstop).
+    max_time = timeout - 10 if timeout >= 20 else max(timeout * 0.75, 0.001)
+
     def _mk(prefix, created):
         # mkstemp hands back an OPEN fd; close it right away (we only need the name — curl and
         # our own open() re-open it). Dropping the fd leaked 4 per request and, on Windows,
@@ -319,7 +325,7 @@ def make_curl_sso_transport(allow_self_signed=False, timeout=40, curl=None):
                     with open(body_path, "wb") as bf:
                         bf.write(body)
                 args = build_curl_args(method, url, headers, allow_self_signed, paths["out"],
-                                       body_path, paths["hdr"], curl)
+                                       body_path, paths["hdr"], curl, max_time=max_time)
                 sf = open(paths["status"], "wb")
                 try:
                     ef = open(paths["err"], "wb")

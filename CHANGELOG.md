@@ -40,6 +40,21 @@ The `pyproject.toml` version is bumped together with the release tag.
 - `inapp`: type guards for the checkout user / SID, `my_dms_id` only when SID-matched; a created but
   unlinked filing is reported as non-retryable (`ok: False`).
 
+### Fixed (audit round 18)
+- T1: `build_curl_args(max_time=30)`; `make_curl_sso_transport` derives curl's `--max-time` from its `timeout` (below it, so the Python wait stays the backstop); the default behaviour is unchanged.
+- T2: `-q` is curl's first argument, so `_curlrc` / `.curlrc` is never read (proxy environment variables are still inherited by design).
+- K1: `DATEV_CONFIG_DIR` set to a non-empty value that is no existing folder raises `DatevError` (no placeholder fallback); an empty value is unset.
+- K2: `resolve_auth_mode` strips the explicit `auth` value; an unknown non-empty value raises `DatevError`.
+- K4: `validate_base_url` accepts only ASCII host labels (`[A-Za-z0-9-_]`) that do not end with `-` (fullwidth letters, `²`, `host-.example` are refused).
+- K5: `pikepdf` is in the `dev` extra so CI runs the pikepdf tests (the package itself stays dependency-free).
+- Write-back re-checks that the structure item still points to the opened file.
+- A missing baseline / remote change date refuses the write-back.
+- `get_document_file` rejects small JSON error / licence envelopes.
+- JSON parsing tolerates a BOM and surrounding whitespace.
+- `resolve_client_guid`: input and GUID validation.
+- Licence classification no longer matches a bare `63218` or loose words on 4xx.
+- The `user_confirmed` / `checked_out` flags are read strictly.
+
 ### Fixed (audit round 17)
 - urllib pre-flight (R17-1, probe-only transport): `make_urllib_transport` let `http.client`'s checks escape raw or as a
   maybe-sent error. A space or non-ASCII character in the URL turned a never-sent `POST /documents` into

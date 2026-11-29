@@ -78,7 +78,7 @@ The built-in default host `your-datev-server:58452` is a placeholder; set the re
 - `-k` (self-signed TLS) trust is **all-or-nothing**: there is no pinning. It is enabled for loopback
   hosts, the built-in default host and any host with `verify_tls: false`; SSO (Negotiate) then runs
   over an unverified channel, so use it only on a trusted internal network.
-- Response size is **not capped** (only curl's 30 s `--max-time` bounds a call); the DATEV server is
+- Response size is **not capped** (only curl's `--max-time` bounds a call: the transport's `timeout` (default 40 s) controls the cap, curl gets `timeout - 10` s = 30 s by default, and the Python wait stays the larger backstop); the DATEV server is
   assumed to be trusted.
 - The `urllib` transport (`make_urllib_transport`, Basic auth) exists for the standalone probe only; it
   does not follow redirects, but it does not enforce https either (plain `http://` is accepted; any other
@@ -90,7 +90,10 @@ The built-in default host `your-datev-server:58452` is a placeholder; set the re
   (also `ALL_PROXY` / `all_proxy`, and `NO_PROXY`) from the environment of the process, and `urllib` honours the same variables. A terminal
   server may require a proxy, so the transports do not pass `--noproxy '*'`. A proxy therefore sees the
   target host and, with `-k` / `verify_tls: false`, can man-in-the-middle the TLS session: keep these
-  variables unset (or `NO_PROXY` including the DATEV host) unless a proxy is really intended.
+  variables unset (or `NO_PROXY` including the DATEV host) unless a proxy is really intended. curl is started
+  with `-q` as its first argument, so a `_curlrc` / `.curlrc` is never read (proxy variables are still inherited).
+- `DATEV_CONFIG_DIR`: an empty value counts as unset; a non-empty value that is not an existing folder is an
+  error (`DatevError`), never a silent fallback to the placeholder host. An unknown `auth` value is an error too.
 - `curl` is called with `--globoff`, so `{}` / `[]` in a URL are never expanded into several requests, and
   `build_curl_args` refuses control characters (CR, LF, NUL, ...) in the method, URL, header values and
   file paths as `DatevNotSent`. Such a refusal is deterministic: `with_get_retry` does not retry it.
