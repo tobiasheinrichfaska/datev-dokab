@@ -40,6 +40,32 @@ The `pyproject.toml` version is bumped together with the release tag.
 - `inapp`: type guards for the checkout user / SID, `my_dms_id` only when SID-matched; a created but
   unlinked filing is reported as non-retryable (`ok: False`).
 
+### Fixed (audit round 15)
+- Credential accepted as host (R15-F1): `validate_base_url` only looked for an `@` inside `urlparse`'s netloc, so
+  `https://hunter2#@dokab.example` (also `/@`, `?@`) was ACCEPTED as `https://hunter2` (the password became the DNS name,
+  the real host was dropped). Any `@` anywhere in the raw value is now refused, also the lookalikes that NFKC-normalise
+  to one (U+FF20, U+FE6B). The error hint names the host only when `urlparse` itself saw the userinfo; for an `@` after
+  `/`, `?` or `#` it is the placeholder `<Zugangsdaten entfernt>` (the round-13 test that expected the host after the
+  last `@` in that shape was changed accordingly). `dms_base_url`, `master_data_base_url` and `iam_base_url` derive
+  only from validated values. A property test over a hostile alphabet checks the ACCEPT path: an accepted value is
+  exactly `https://<the host the user typed>`, no userinfo.
+- curl option injection (R15-F2): `build_curl_args` appended the URL as a bare positional, so a `base_url` such as
+  `-o/tmp/pwned` became a curl option. The URL now follows `--url` (still the last argument) and a value that is not an
+  `https://` string is refused (`DatevNotSent`, nothing echoed); a header NAME that is not a token (`@file` would make
+  curl read headers from a file, newlines, `:`) is refused too. The body file (`--data-binary @<temp path>`), `-o`, `-D`
+  and `-X` values are consumed as option arguments and cannot be taken for options.
+- Defaults pinned (R15-3): `DatevConfig.allow_self_signed`, `make_urllib_transport` and `make_curl_sso_transport` are
+  `False` by default (TLS verification on; the in-app path passes the policy explicitly). No code change.
+- Tests (R15-3): the real survivors of the round-15 mutation run (150 fresh AST mutants, 41 survived) are pinned
+  (`tests/test_datev_r15_mutation_gaps.py`: `GET /info` URL and method, the three TLS defaults, every `__all__` name
+  resolves, `_safe_host` brackets / underscore hosts, the colon-less and status-line header dump, the double-`#`
+  `Location`, the config log lines, the synthetic PDF's xref count / `/Size` / offsets (structural; `pikepdf` too when
+  installed), the diag breadcrumbs of the capture / write-back / ownership check, `whoami` flags, the singular `folder`
+  key and the validation messages); each was shown to kill its mutation in a copy (`kill.sh`: 33 mutations). Equivalent
+  survivors are justified in that file's docstring. 1469 tests (1372 before round 15).
+- Host-side (not in this repo): `tools/datev_probe/probe_gui.py` must catch the `DatevError` that an invalid typed
+  base URL now raises in `connect()` (R15-F3, tracked in the host repository).
+
 ### Fixed (audit round 14)
 - Credentials in errors (R14-1): a password containing `@` followed by `/`, `?` or `#` left the `@` INSIDE
   `urlparse`'s netloc, so the text between the two `@` was shown as the host (`https://user:abc@MIDDLESECRET/x@host`
