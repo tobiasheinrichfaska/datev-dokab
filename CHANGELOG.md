@@ -58,8 +58,6 @@ The `pyproject.toml` version is bumped together with the release tag.
   unparseable URL, `list_documents` default query, `file_document` success `http_status`, synthetic PDF content
   stream, default System32 `curl.exe`, `_same_id(None, ...)`, `whoami` in text mode); the 23 equivalent survivors
   are justified in that file's docstring. 1338 tests (1305 before round 13).
-- Known, not changed: `self_signed_allowed` called directly with an unparseable URL still raises the
-  `ValueError` of `urlparse`; every caller validates the URL first.
 
 ### Fixed (audit round 12)
 - Credentials in errors (R12-1): the `base_url` errors (`validate_base_url`, so also `DatevService.connect`) show

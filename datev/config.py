@@ -157,6 +157,19 @@ def _url_hint(raw):
     return f"{_cut(p.scheme)}://{_cut(host)}"
 
 
+def _safe_urlparse(raw):
+    """``urlparse(raw)`` whose ``ValueError`` (its text carries the whole netloc incl. ``user:password@``, e.g. for a
+    netloc invalid under NFKC normalisation) never escapes: a ``DatevError`` with a fixed text, raised OUTSIDE the
+    ``except`` block so neither ``__cause__`` nor ``__context__`` holds the original (R14-2)."""
+    failed = False
+    try:
+        return urlparse(raw)
+    except ValueError:
+        failed = True
+    if failed:
+        raise DatevError("Ungültige DATEV-Adresse <Adresse nicht lesbar>: Host oder Port nicht lesbar.")
+
+
 def validate_base_url(raw):
     """The ONE base_url policy (config file value AND settings override): a string, no control
     characters (NUL, newline, DEL), plain https with a real host and a valid port, no ``user:pw@``.
@@ -219,7 +232,7 @@ def master_data_base_url(dms_base, default=DEFAULT_BASE + MASTER_DATA_PATH):
     master-data path. Round 2 needs ``…/master-data/v1/clients`` to turn a Mandant number
     into the ``correspondence_partner_guid`` a document create requires; the live server serves
     it on the same host:port as DMS (see the domain ``correspondence_partner.link``)."""
-    p = urlparse(dms_base or "")
+    p = _safe_urlparse(dms_base or "")
     if not p.scheme or not p.netloc:
         return default
     return f"{p.scheme}://{p.netloc}{MASTER_DATA_PATH}"
@@ -228,7 +241,7 @@ def master_data_base_url(dms_base, default=DEFAULT_BASE + MASTER_DATA_PATH):
 def iam_base_url(dms_base, default=DEFAULT_BASE + IAM_PATH):
     """The IAM base (host+port from the DMS base, IAM path pinned) — for listing users to
     fill the document's mandatory ``user`` with a live, non-deleted GUID."""
-    p = urlparse(dms_base or "")
+    p = _safe_urlparse(dms_base or "")
     if not p.scheme or not p.netloc:
         return default
     return f"{p.scheme}://{p.netloc}{IAM_PATH}"
@@ -243,5 +256,5 @@ def self_signed_allowed(cfg, base_url):
         return not v
     if is_loopback(base_url):
         return True
-    host = (urlparse(base_url).hostname or "").lower() if isinstance(base_url, str) else ""
+    host = (_safe_urlparse(base_url).hostname or "").lower() if isinstance(base_url, str) else ""
     return host == DEFAULT_HOST.split(":")[0].lower()
