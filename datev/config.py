@@ -99,6 +99,14 @@ def resolve_auth_mode(cfg):
     return "basic" if (cfg or {}).get("user") else "sso"
 
 
+_HINT_MAX = 60
+
+
+def _cut(s, n=_HINT_MAX):
+    """Bound a piece of a rejected URL that goes into a message (R13-1): at most ``n`` characters + an ellipsis."""
+    return s if len(s) <= n else s[:n] + "…"
+
+
 def _url_hint(raw):
     """What of a rejected base_url may appear in an error message or a log (R12-1): ``scheme://host``
     and nothing else. Never the userinfo (``user:password@``), the path, the query, or urlparse's own
@@ -110,7 +118,7 @@ def _url_hint(raw):
         return "<Adresse nicht lesbar>"
     if not host:
         return "<kein Host>"
-    return f"{p.scheme}://{host}"
+    return f"{_cut(p.scheme)}://{_cut(host)}"
 
 
 def validate_base_url(raw):
