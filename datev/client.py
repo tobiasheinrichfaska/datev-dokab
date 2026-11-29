@@ -96,6 +96,7 @@ def _error_from_body(text, status, name):
 
 _LOCATION_MAX = 2048
 _BAD_LOCATION = re.compile(r"[\x00-\x20\x7f-\x9f\u2028\u2029]")
+_CTRL_LOCATION = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")   # (R22-4) like _BAD_LOCATION, but a space is tolerated for id recovery
 
 
 def _location_ok(loc):
@@ -343,10 +344,12 @@ class DatevConnectClient:
         # no usable body id: recover the created id from Location (201 Created)
         loc = res.headers.get("location")
         result = {"http_status": res.status}
-        if loc and isinstance(loc, str) and len(loc) <= _LOCATION_MAX and not _BAD_LOCATION.search(loc):
+        if loc and isinstance(loc, str) and len(loc) <= _LOCATION_MAX and not _CTRL_LOCATION.search(loc):
             if _location_ok(loc):    # (R21-3) only a sane Location is handed back
                 result["location"] = loc
-            last = loc.split("#", 1)[0].split("?", 1)[0].rstrip("/").split("/")[-1]
+            # (R22-4) a space (the only thing the strict gate rejects here) must not hide the id: recover it from the
+            # last path segment after stripping, but never return the raw location in that case
+            last = loc.split("#", 1)[0].split("?", 1)[0].strip().rstrip("/").split("/")[-1].strip()
             if _GUID_RE.fullmatch(last):   # an id is a GUID, never "documents", a number or empty
                 result["id"] = last
         elif parsed is not None:

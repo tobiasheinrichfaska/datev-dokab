@@ -76,7 +76,7 @@ def make_urllib_transport(allow_self_signed=False, timeout=30,
     def transport(method, url, headers, body=None):
         bad = False
         try:
-            req = urllib.request.Request(url, data=body, method=method, headers=headers or {})
+            req = urllib.request.Request(url, data=body, method=method, headers=_with_identity(headers))
         except ValueError:                 # (R17-1) validated already; never echo the value
             bad = True
         if bad:                            # raised OUTSIDE the except block: no __context__ with the URL text
@@ -127,11 +127,23 @@ def make_urllib_transport(allow_self_signed=False, timeout=30,
     return checked
 
 
+_CHUNK = 64 * 1024
+
+
 def _read_capped(resp, cap):
-    data = resp.read(cap + 1)
-    if len(data) > cap:
-        raise _too_large(cap)
-    return data
+    """(R22-2) Read in 64 KiB chunks and count: memory grows with what actually arrives, never with ``cap + 1`` up
+    front (a 2-byte body must not allocate 256 MiB)."""
+    chunks = []
+    total = 0
+    while True:
+        chunk = resp.read(min(_CHUNK, cap + 1 - total))
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > cap:
+            raise _too_large(cap)
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def parse_header_dump(text):
@@ -246,6 +258,15 @@ def _wants_raw(headers):
     return False
 
 
+def _with_identity(headers):
+    """(R22-6) A raw document download asks for ``Accept-Encoding: identity`` (unless the caller set its own), so a
+    gzipping server cannot hand back bytes that neither transport decodes."""
+    out = dict(headers or {})
+    if _wants_raw(out) and not any(isinstance(k, str) and k.lower() == "accept-encoding" for k in out):
+        out["Accept-Encoding"] = "identity"
+    return out
+
+
 def build_curl_args(method, url, headers, allow_self_signed, out_path, body_path=None,
                     header_path=None, curl=None, max_time=30, max_filesize=None):
     """Pure: the curl command line for one SSO request.
@@ -285,7 +306,7 @@ def build_curl_args(method, url, headers, allow_self_signed, out_path, body_path
         args += ["-D", header_path]     # dump response headers (Location carries a created id)
     if allow_self_signed:
         args.append("-k")
-    for key, value in (headers or {}).items():
+    for key, value in _with_identity(headers).items():
         if key.lower() == "authorization":
             continue
         args += ["-H", f"{key}: {value}"]

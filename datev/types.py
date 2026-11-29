@@ -101,17 +101,21 @@ def shown(value, limit: int = 40) -> str:
 
 
 _CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+_NEWLINE = re.compile("\r\n|\r|\n")
 
 
 def clean_text(value) -> str:
     """Server-derived text (``error_description``, curl stderr, ``str(exception)``) made safe to put into a message,
-    a UI or a log: every C0/C1 control character (incl. ESC, CR, LF, NUL, U+0085) and U+2028/2029 becomes a visible
-    ``\\xNN`` / ``\\uNNNN`` escape (a TAB becomes a space), so the text cannot forge log lines or terminal
-    sequences. Never raises; non-strings go through ``str()`` first."""
+    a UI or a log: CR, LF and CRLF each become ONE space (R22-5: readable multi-line text, no forged log lines);
+    every other C0/C1 control character (incl. ESC, NUL, U+0085) and U+2028/2029 becomes a visible
+    ``\\xNN`` / ``\\uNNNN`` escape (a TAB becomes a space), so the text cannot forge terminal sequences.
+    Never raises; non-strings go through ``str()`` first."""
     try:
         text = value if isinstance(value, str) else str(value)
     except Exception:
         text = f"<{type(value).__name__}>"
+
+    text = _NEWLINE.sub(" ", text)
 
     def esc(m):
         c = ord(m.group())

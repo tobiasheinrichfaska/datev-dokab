@@ -4,6 +4,18 @@
 
 The `pyproject.toml` version is bumped together with the release tag.
 
+### Round 22
+- `DatevService.writeback` is serialised per `doc_guid` (module-level refcounted lock registry, held for the whole check -> backup -> upload -> `PUT` -> read-back); a concurrent second call sees the first one's result instead of a second `ok` PUT from the same baseline. `file_document` is NOT serialised (documented: the host must prevent double submission; no de-duplication).
+- `transport._read_capped` reads in 64 KiB chunks (no `cap + 1` allocation up front). `_refuse_link_dir` strips trailing separators before `lstat` and, on Windows, refuses only symlink / junction reparse tags (OneDrive placeholders work; unreadable tag fails closed).
+- `create_document` recovers the id from a `Location` that only fails the strict gate because of a space (last segment a GUID after stripping); the raw location is not returned; control-character / oversize locations still yield nothing.
+- `clean_text`: CR / LF / CRLF become one space instead of `\x0d` / `\x0a` escapes; other controls stay escaped. Tests that pinned the old escape were updated.
+- Raw document downloads send `Accept-Encoding: identity` (curl and urllib) unless the caller set its own.
+- API: `DatevService`, the `verdicts` module (`OK`, `DECLINED`, `LOCKED`, `CHECKED_OUT_SELF`, `CONFLICT_CHANGED`, `CONFLICT_CONTENT`, `ERROR`, `BACKUP_FAILED`, `NO_STRUCTURE_ITEM`, `FILE_CHANGED`, `MAYBE_WRITTEN`, `ALL_VERDICTS`) and `datev.VERDICT_*` aliases are exported; `inapp.py` uses the constants (values unchanged). `datev/py.typed` + package-data; annotated `DatevService` methods.
+- README: runnable quick start (fake transport; executed by `tests/test_datev_r22.py`), transport contract, Windows/curl-only default transport, result / error conventions, `status()` semantics.
+- **Open decision for the maintainer:** `writeback(user_confirmed=True)` still defaults to `True` (changing it would break the API); a host that forgets to pass the user's answer overwrites without asking. Documented prominently in the README.
+- Accepted, not changed: the `new_change_dt` metadata-absorption edge (a metadata change between the `PUT` and the follow-up read is absorbed into the new baseline); no `file_document` de-duplication.
+- Tests: `tests/test_datev_r22.py`; fake responses in three older tests now honour EOF (`b""`) as real responses do.
+
 ### Round 21
 - Response size cap: `max_response_bytes` (default 256 MiB) on both transports; curl `--max-filesize` plus a `getsize` check of the `-o` file before reading; new `DatevResponseTooLarge` (status `None`, maybe-sent for writes, not retried). Document-file downloads (`Accept: application/octet-stream`) drop `--compressed`. Residual disk risk documented in the README.
 - `datev.types.clean_text`: control characters in server-derived text become visible escapes; applied to `_error_from_body`, curl stderr, `writeback` `error`/`detail`, `status()['config_error']`.

@@ -120,8 +120,10 @@ def test_urllib_cap(monkeypatch):
         def __exit__(self, *a):
             return False
 
-        def read(self, n=-1):
-            return b"x" * (self.n if n < 0 else min(self.n, n))
+        def read(self, n=-1):       # honours EOF like a real response (R22-2: the cap reader loops until b"")
+            k = self.n if n < 0 else min(self.n, n)
+            self.n -= k
+            return b"x" * k
     for size, ok in ((10, True), (11, False)):
         t = make_urllib_transport(max_response_bytes=10)
         monkeypatch.setattr(transport.urllib.request.OpenerDirector, "open",
@@ -137,9 +139,10 @@ def test_urllib_cap(monkeypatch):
 def test_clean_text_escapes_controls():
     out = clean_text("a\x1b[31m\r\nb\u2028\u2029\x85\x00\x7fc\td")
     assert all(ch not in out for ch in "\x1b\r\n\u2028\u2029\x85\x00\x7f\t")
-    assert "\\x1b" in out and "\\x0d" in out and "\\u2028" in out and out.endswith("c d")
+    assert "\\x1b" in out and "\\u2028" in out and out.endswith("c d")
+    assert "\\x0d" not in out and "\\x0a" not in out     # (R22-5) CR/LF/CRLF are one space now
     assert clean_text("plain ä") == "plain ä"
-    assert clean_text(ValueError("a\nb")) == "a\\x0ab"
+    assert clean_text(ValueError("a\nb")) == "a b"
 
 
 def test_error_from_body_sanitised_but_body_raw():
