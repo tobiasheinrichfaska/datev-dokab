@@ -27,7 +27,7 @@ from datetime import date, datetime
 
 from ._log import diag, logger
 from .provenance import parse_checkout_path
-from .client import _ascii_id
+from .client import MAX_ID, _ascii_id
 from .types import (DatevAuthError, DatevError, DatevLicenseError, DatevMaybeCreated,
                     DatevNotSent, DatevUnparseableResponse, program_keeps_revisions)
 from .writeback import _GUID_RE, CHECKED_OUT_SELF, LOCKED, OK, decide_save_back
@@ -233,7 +233,7 @@ def build_create_payload(*, file_id, client_guid, description, user_guid, domain
     return payload
 
 
-_DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}:[0-9]{2})?")
+_DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:T([0-9]{2}):([0-9]{2}):([0-9]{2}))?")
 _YEAR_RE = re.compile(r"[0-9]{1,4}")
 
 
@@ -244,7 +244,10 @@ def _checked_date(value):
         return None
     if isinstance(value, date) and not isinstance(value, datetime):
         return value.isoformat()
-    if isinstance(value, str) and _DATE_RE.fullmatch(value):
+    m = isinstance(value, str) and _DATE_RE.fullmatch(value)
+    # explicit clock check: 3.14's fromisoformat accepts T24:00:00 (3.12/3.13 do not)
+    if m and (m.group(1) is None or (int(m.group(1)) <= 23 and int(m.group(2)) <= 59
+                                     and int(m.group(3)) <= 59)):
         try:
             datetime.fromisoformat(value)
             return value
@@ -436,7 +439,10 @@ class DatevService:
                         and dfid.strip().lstrip("-").isdigit()):
                     dfid = int(dfid)
                 if isinstance(dfid, int) and not isinstance(dfid, bool):
-                    prov["file_id"] = dfid  # the REAL server file id (path number may be a working copy)
+                    if 1 <= dfid <= MAX_ID:
+                        prov["file_id"] = dfid  # the REAL server file id (path number may be a working copy)
+                    else:   # 0 / negative / > int64: keep the (valid) path id, never persist garbage
+                        logger.warning("[datev] ignoring invalid server document_file_id %r", str(dfid)[:40])
             diag(f"[datev] resolved: file_id={prov['file_id']!r} (path={file_id!r}) "
                  f"structure_item_id={prov['structure_item_id']!r}")
         except Exception:

@@ -48,6 +48,9 @@ The `pyproject.toml` version is bumped together with the release tag.
 - urllib transport (R9-2): an error status keeps its status even when its body cannot be read
   (`IncompleteRead` keeps the partial body, other `HTTPException` / `OSError` give an empty body); GET/HEAD 5xx is
   still retried once, a 4xx `POST` stays a plain refusal instead of leaking a raw exception.
+- `_checked_date` (R9-3) checks the clock explicitly (hour <= 23, minute/second <= 59), so `T24:00:00` is refused
+  on every interpreter (3.14's `fromisoformat` accepts it). `capture_provenance` (R9-4) accepts the server's
+  `document_file_id` only in 1..2**63-1; otherwise the path id stays and a warning is logged.
 
 ### Fixed (audit round 8)
 - Create inputs are validated before any network call: `description` / `structure_name` must be non-empty

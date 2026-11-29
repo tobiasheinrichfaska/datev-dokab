@@ -86,6 +86,40 @@ def test_error_status_with_unreadable_body_keeps_the_status(monkeypatch, exc):
 
 
 
+# --- R9-3 -------------------------------------------------------------------------------------
+@pytest.mark.parametrize("bad", ["2026-11-28T24:00:00", "2026-11-28T23:59:60", "2026-11-28T12:60:00",
+                                 "2026-11-28T", "2026-11-28T00:00:00Z", "2026-11-28T00:00"])
+def test_date_clock_is_checked_explicitly(bad):
+    with pytest.raises(DatevError):
+        _checked_date(bad)
+
+
+def test_date_midnight_and_last_second_are_fine():
+    assert _checked_date("2026-11-28T00:00:00") == "2026-11-28T00:00:00"
+    assert _checked_date("2026-11-28T23:59:59") == "2026-11-28T23:59:59"
+
+
+# --- R9-4 -------------------------------------------------------------------------------------
+@pytest.mark.parametrize("dfid", ["0", "-5", "9" * 20, 0, 2 ** 70, -1, 2 ** 63])
+def test_invalid_server_file_id_keeps_the_path_id(dfid):
+    class C(FakeClient):
+        def list_structure_items(self, d):
+            return [{"id": "55", "document_file_id": dfid}]
+    prov, _ = DatevService(C()).capture_provenance(
+        r"C:\x\0a0a0a02-0000-4000-8000-0000000000aa\9085416\Rechnung", b"x")
+    assert prov["file_id"] == 9085416
+
+
+def test_valid_server_file_id_still_wins():
+    class C(FakeClient):
+        def list_structure_items(self, d):
+            return [{"id": "55", "document_file_id": "123"}]
+    prov, _ = DatevService(C()).capture_provenance(
+        r"C:\x\0a0a0a02-0000-4000-8000-0000000000aa\9085416\Rechnung", b"x")
+    assert prov["file_id"] == 123
+
+
+
 def test_put_500_with_licence_looking_text_is_error_class_status_500():
     def tr(m, u, h, b=None):
         return HttpResponse(500, {}, b'{"error":"fail 163218 License"}')
