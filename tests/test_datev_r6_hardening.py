@@ -55,11 +55,11 @@ def _client(rows):
 
 
 @pytest.mark.parametrize("rows", [
-    ["x", 1, None, ["list"], {"id": "g-1", "number": "10001", "name": "Alpha"}],
-    {"clients": ["x", {"id": "g-1", "number": "10001", "name": "Alpha"}]},
+    ["x", 1, None, ["list"], {"id": "0c0c0c0c-0000-4000-8000-0000000000a1", "number": "10001", "name": "Alpha"}],
+    {"clients": ["x", {"id": "0c0c0c0c-0000-4000-8000-0000000000a1", "number": "10001", "name": "Alpha"}]},
 ])
 def test_resolve_client_guid_skips_malformed_rows(rows):
-    assert _client(rows).resolve_client_guid("10001")["guid"] == "g-1"
+    assert _client(rows).resolve_client_guid("10001")["guid"] == "0c0c0c0c-0000-4000-8000-0000000000a1"
 
 
 @pytest.mark.parametrize("rows", [["x"], {"a": 1}, [None], [[]], "abc", 5, {"clients": "oops"}, []])

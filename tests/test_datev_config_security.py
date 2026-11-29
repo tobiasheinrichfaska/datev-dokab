@@ -81,19 +81,6 @@ def test_basis_dir_frozen_ignores_env_override(tmp_path, monkeypatch):
     assert config.basis_dir() == tmp_path
 
 
-def test_basis_dir_env_override_for_source_runs(tmp_path, monkeypatch):
-    monkeypatch.setattr(config.sys, "frozen", False, raising=False)
-    monkeypatch.setenv("DATEV_CONFIG_DIR", str(tmp_path))
-    assert config.basis_dir() == tmp_path
-
-
-def test_basis_dir_frozen_ignores_env_override(tmp_path, monkeypatch):
-    monkeypatch.setattr(config.sys, "frozen", True, raising=False)
-    monkeypatch.setattr(config.sys, "executable", str(tmp_path / "app.exe"))
-    monkeypatch.setenv("DATEV_CONFIG_DIR", str(tmp_path / "evil"))
-    assert config.basis_dir() == tmp_path
-
-
 # --- audit r1 D-3: robust config reading -------------------------------------------------
 import pytest
 

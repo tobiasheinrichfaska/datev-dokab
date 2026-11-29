@@ -12,11 +12,19 @@ import re
 from .config import iam_base_url, master_data_base_url
 from .endpoints import ENDPOINTS, build_url
 from .types import (DatevAuthError, DatevError, DatevLicenseError, DatevMaybeCreated,
-                    DatevNotSent, DatevUnparseableResponse, shown)
-from .writeback import _GUID_RE
+                    DatevNotSent, DatevResponseTooLarge, DatevUnparseableResponse, clean_text,
+                    shown)
+from .types import GUID_RE as _GUID_RE, NUM_ID_RE as _ASCII_INT   # one definition each (R23-4)
 
 _LICENSE_STRONG = re.compile(r"\bk0001928\b|\bno licen[sc]e found\b", re.IGNORECASE)
 _LICENSE_RE = re.compile(r"\b(?:lizenz\w*|licen[sc]e\w*|k0001928|63218)\b", re.IGNORECASE)
+# 4xx other than 400/401/402/403 (404 "File 63218 not found", 409, 422 ...) is an ordinary refusal:
+# only the recorded DATEV phrase / component id / "product 63218" counts there, never a loose word.
+_LICENSE_MID = re.compile(r"\bk0001928\b|\bno licen[sc]e found\b|\bproduct 63218\b", re.IGNORECASE)
+_LICENSE_LOOSE_STATUS = (400, 401, 402, 403)
+
+
+_ENVELOPE_PROBE_MAX = 4096
 
 
 def _text(b):
@@ -25,7 +33,6 @@ def _text(b):
     return b or ""
 
 
-_ASCII_INT = re.compile(r"[0-9]{1,19}")
 MAX_ID = 2**63 - 1
 
 
@@ -74,12 +81,37 @@ def _error_from_body(text, status, name):
     # unknown" (maybe_created / maybe_written) and counts as a licence refusal ONLY for the recorded
     # DATEV phrase ("No License found for component K0001928 ..."), never for an incidental word/id.
     strong_only = isinstance(status, int) and status >= 500
-    licensed = bool((_LICENSE_STRONG if strong_only else _LICENSE_RE).search(desc or ""))
+    ordinary_4xx = (isinstance(status, int) and 400 <= status < 500
+                    and status not in _LICENSE_LOOSE_STATUS)
+    pattern = _LICENSE_STRONG if strong_only else (_LICENSE_MID if ordinary_4xx else _LICENSE_RE)
+    licensed = bool(pattern.search(desc or ""))
     if len(desc) > _MAX_ERROR_TEXT:    # a 200 KB error page must not travel into UI/host messages
         desc = desc[:_MAX_ERROR_TEXT] + "…"
+    desc = clean_text(desc)            # (R21-2) no control characters in the MESSAGE (the raw body stays in .body)
     if licensed:
         return DatevLicenseError(desc, status, text)
     return DatevError(desc or f"DATEV {name} fehlgeschlagen ({status})", status, text)
+
+
+_LOCATION_MAX = 2048
+_BAD_LOCATION = re.compile(r"[\x00-\x20\x7f-\x9f\u2028\u2029]")
+_CTRL_LOCATION = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")   # (R22-4) like _BAD_LOCATION, but a space is tolerated for id recovery
+
+
+def _location_ok(loc):
+    """(R21-3) A ``Location`` header is returned to the caller only if it is a plain string without control
+    characters or whitespace, at most 2048 characters long, and either a relative reference (same origin by
+    definition) or an ``https`` URL with a host. ``http`` / ``ftp`` / ``file`` / ``javascript`` etc. are dropped."""
+    if not isinstance(loc, str) or not loc or len(loc) > _LOCATION_MAX or _BAD_LOCATION.search(loc):
+        return False
+    try:
+        from urllib.parse import urlsplit
+        parts = urlsplit(loc)
+        if not parts.scheme and not parts.netloc:
+            return True
+        return parts.scheme.lower() == "https" and bool(parts.hostname)
+    except ValueError:
+        return False
 
 
 class DatevConnectClient:
@@ -141,13 +173,14 @@ class DatevConnectClient:
         return self._check(res, name)
 
     def _as_json(self, res, name):
+        text = _text(res.body).lstrip("\ufeff").strip()    # BOM / whitespace-only body == empty
         try:
-            parsed = json.loads(_text(res.body) or "null")
+            parsed = json.loads(text or "null")
         except (ValueError, RecursionError):
             raise DatevError(f"Ungültiges JSON von {name}", res.status, _text(res.body))
         # DATEVconnect can return a license/error envelope WITH a 2xx status.
         if _is_error_envelope(parsed):
-            raise _error_from_body(_text(res.body), res.status, name)
+            raise _error_from_body(text, res.status, name)
         return parsed
 
     def _json(self, name, **kw):
@@ -182,7 +215,14 @@ class DatevConnectClient:
         """The raw bytes of a document file (binary; octet-stream)."""
         res = self._send("document_file", params={"file_id": file_id},
                          accept="application/octet-stream")
-        return res.body
+        body = res.body
+        # A licence/error envelope can arrive with a 2xx. Only a SMALL body that starts with "{" is
+        # inspected, so a real (large / %PDF) file is never parsed or affected.
+        if isinstance(body, (bytes, bytearray)) and len(body) <= _ENVELOPE_PROBE_MAX:
+            head = bytes(body).lstrip(b"\xef\xbb\xbf").lstrip()
+            if head.startswith(b"{"):
+                self._check_envelope(res, "document_file")
+        return body
 
     # --- master-data (round 2a): Mandant number -> correspondence_partner_guid ----------
     def list_clients(self):
@@ -194,6 +234,8 @@ class DatevConnectClient:
     def resolve_client_guid(self, number):
         """The GUID (``Client.id``) for a Mandant number — the required
         ``correspondence_partner_guid`` for a document create. Raises if not found."""
+        if isinstance(number, bool) or not isinstance(number, (str, int)) or not str(number).strip():
+            raise DatevError("Ungültige Mandantennummer.")
         want = str(number).strip()
         data = self.list_clients()
         clients = data.get("clients", data) if isinstance(data, dict) else data
@@ -202,9 +244,12 @@ class DatevConnectClient:
         for c in clients:
             if not isinstance(c, dict):     # a malformed row is skipped, never an AttributeError
                 continue
-            if str(c.get("number", "")).strip() == want:
+            cn = c.get("number")
+            if isinstance(cn, bool) or not isinstance(cn, (str, int)):
+                continue
+            if str(cn).strip() == want:
                 guid = c.get("id")
-                if guid:
+                if isinstance(guid, str) and _GUID_RE.fullmatch(guid):
                     return {"guid": guid, "name": c.get("name"), "number": c.get("number")}
         raise DatevError(f"Mandant {want} nicht gefunden (Client-Stammdaten).")
 
@@ -272,12 +317,14 @@ class DatevConnectClient:
             raise                          # the server answered and said no
         except (DatevMaybeCreated, DatevNotSent):
             raise                          # NotSent: the request never left -> plain error
+        except DatevResponseTooLarge as e:   # (R21-1) answered, but the body was over the cap: outcome unknown
+            raise DatevMaybeCreated(str(e), None, e.body) from e
         except DatevError as e:
             if e.status is not None and e.status < 500:
                 raise                      # 3xx/4xx: the server refused, nothing was created
             raise DatevMaybeCreated(str(e), e.status, e.body) from e
         except Exception as e:             # raw transport error (OSError/timeout from urllib …)
-            raise DatevMaybeCreated(f"Verbindungsfehler bei documents_create: {e}") from e
+            raise DatevMaybeCreated(f"Verbindungsfehler bei documents_create: {clean_text(e)}") from e
         text = _text(res.body).lstrip("\ufeff").strip()
         parsed = None
         unparseable = False
@@ -296,9 +343,12 @@ class DatevConnectClient:
         # no usable body id: recover the created id from Location (201 Created)
         loc = res.headers.get("location")
         result = {"http_status": res.status}
-        if loc:
-            result["location"] = loc
-            last = loc.split("#", 1)[0].split("?", 1)[0].rstrip("/").split("/")[-1]
+        if loc and isinstance(loc, str) and len(loc) <= _LOCATION_MAX and not _CTRL_LOCATION.search(loc):
+            if _location_ok(loc):    # (R21-3) only a sane Location is handed back
+                result["location"] = loc
+            # (R22-4) a space (the only thing the strict gate rejects here) must not hide the id: recover it from the
+            # last path segment after stripping, but never return the raw location in that case
+            last = loc.split("#", 1)[0].split("?", 1)[0].strip().rstrip("/").split("/")[-1].strip()
             if _GUID_RE.fullmatch(last):   # an id is a GUID, never "documents", a number or empty
                 result["id"] = last
         elif parsed is not None:

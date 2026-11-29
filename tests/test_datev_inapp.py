@@ -390,8 +390,9 @@ def test_is_my_checkout_and_label_pure():
                                "checkout_user": {"id": "u2"}}, **me)
     assert not is_my_checkout({"checked_out": True, "checkout_computer": "MYBOX (maxima)",
                                "checkout_user": {"id": "u2"}}, **me)
-    # not checked out / no checkout info → NOT mine (conservative → blocks)
-    assert not is_my_checkout({"checked_out": False, "checkout_computer": "MYBOX (anna)"}, **me)
+    # round 20: the holder fields decide, not the flag (holder named, flag False → mine); no holder at all
+    # (flag only) → NOT mine (conservative → blocks)
+    assert is_my_checkout({"checked_out": False, "checkout_computer": "MYBOX (anna)"}, **me)
     assert not is_my_checkout({"checked_out": True}, **me)
     assert checkout_label({"checked_out": True, "checkout_user": {"name": "Maxima"},
                            "checkout_computer": "WTS"}) == "Maxima (WTS)"

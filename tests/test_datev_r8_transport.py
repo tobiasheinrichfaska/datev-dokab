@@ -58,7 +58,12 @@ def test_a_transient_http_exception_followed_by_success_is_retried(monkeypatch):
         status = 200
         headers = {"X-A": "b"}
 
-        def read(self):
+        _done = False
+
+        def read(self, n=-1):
+            if self._done:
+                return b""
+            self._done = True
             return b"ok"
 
         def __enter__(self):

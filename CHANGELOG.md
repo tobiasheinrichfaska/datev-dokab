@@ -4,6 +4,50 @@
 
 The `pyproject.toml` version is bumped together with the release tag.
 
+### Round 23
+- `DatevService.writeback(..., lock_timeout=None)`: `None` keeps blocking (unchanged), a number waits at most that many seconds for the per-document lock and returns the new non-ok verdict `busy` (`verdicts.BUSY`, `datev.VERDICT_BUSY`, in `ALL_VERDICTS`) without touching the server; an invalid value (bool, negative, nan, non-number) is `error` before any server call. The lock key is normalised (stripped, braces removed, lower-cased). Documented: calls block and cannot be cancelled (use a worker thread), the lock is not re-entrant.
+- Atomic backup: `os.replace` is retried on `PermissionError` (5 attempts, sleeps 0.05 / 0.1 / 0.2 / 0.4 s) before `backup_failed`; other errors are not retried.
+- `whoami` output is captured as bytes and decoded ASCII with `errors='ignore'` (the SID is ASCII; umlauts in the account name no longer matter); curl stderr is decoded UTF-8 strict, falling back to cp1252 with `replace`. One old test that pinned `text=True` was updated.
+- Refactors (no behaviour change, existing tests untouched): `GUID_RE` / `NUM_ID_RE` live once in `datev/types.py` (old `_GUID_RE` etc. names remain as aliases); `_validate_writeback_args` extracted from `_writeback_locked`; `make_curl_sso_transport` uses module-level `_mk` and `_prepare_curl_call` (temp files + argv).
+- Docs: "host API (no in-package caller)" notes on `provenance_stats`, `match_entries`, `DatevService.resolve_client`, `resolve_auth_mode`; `datev/types.py` lists every control-character regex and why they differ; CONTRIBUTING "Test layout"; README table of contents, Quick start directly after Install, long-path limitation (`backup_dir` near 260 characters on Windows without `LongPathsEnabled` -> `backup_failed`).
+- Tests: `tests/test_datev_r23.py`; the verdict-set test in `test_datev_r22.py` now includes `busy`.
+- Skipped (decided): splitting `inapp.py`, CHANGELOG restructuring, 32-bit `SystemRoot` fallback.
+
+### Round 22
+- `DatevService.writeback` is serialised per `doc_guid` (module-level refcounted lock registry, held for the whole check -> backup -> upload -> `PUT` -> read-back); a concurrent second call sees the first one's result instead of a second `ok` PUT from the same baseline. `file_document` is NOT serialised (documented: the host must prevent double submission; no de-duplication).
+- `transport._read_capped` reads in 64 KiB chunks (no `cap + 1` allocation up front). `_refuse_link_dir` strips trailing separators before `lstat` and, on Windows, refuses only symlink / junction reparse tags (OneDrive placeholders work; unreadable tag fails closed).
+- `create_document` recovers the id from a `Location` that only fails the strict gate because of a space (last segment a GUID after stripping); the raw location is not returned; control-character / oversize locations still yield nothing.
+- `clean_text`: CR / LF / CRLF become one space instead of `\x0d` / `\x0a` escapes; other controls stay escaped. Tests that pinned the old escape were updated.
+- Raw document downloads send `Accept-Encoding: identity` (curl and urllib) unless the caller set its own.
+- API: `DatevService`, the `verdicts` module (`OK`, `DECLINED`, `LOCKED`, `CHECKED_OUT_SELF`, `CONFLICT_CHANGED`, `CONFLICT_CONTENT`, `ERROR`, `BACKUP_FAILED`, `NO_STRUCTURE_ITEM`, `FILE_CHANGED`, `MAYBE_WRITTEN`, `ALL_VERDICTS`) and `datev.VERDICT_*` aliases are exported; `inapp.py` uses the constants (values unchanged). `datev/py.typed` + package-data; annotated `DatevService` methods.
+- README: runnable quick start (fake transport; executed by `tests/test_datev_r22.py`), transport contract, Windows/curl-only default transport, result / error conventions, `status()` semantics.
+- **Open decision for the maintainer:** `writeback(user_confirmed=True)` still defaults to `True` (changing it would break the API); a host that forgets to pass the user's answer overwrites without asking. Documented prominently in the README.
+- Accepted, not changed: the `new_change_dt` metadata-absorption edge (a metadata change between the `PUT` and the follow-up read is absorbed into the new baseline); no `file_document` de-duplication.
+- Tests: `tests/test_datev_r22.py`; fake responses in three older tests now honour EOF (`b""`) as real responses do.
+
+### Round 21
+- Response size cap: `max_response_bytes` (default 256 MiB) on both transports; curl `--max-filesize` plus a `getsize` check of the `-o` file before reading; new `DatevResponseTooLarge` (status `None`, maybe-sent for writes, not retried). Document-file downloads (`Accept: application/octet-stream`) drop `--compressed`. Residual disk risk documented in the README.
+- `datev.types.clean_text`: control characters in server-derived text become visible escapes; applied to `_error_from_body`, curl stderr, `writeback` `error`/`detail`, `status()['config_error']`.
+- `parse_header_dump` splits on `\n` only; `create_document` returns `location` only when sane (no control chars/whitespace, <= 2048, relative or https); GUID extraction unchanged.
+- `writeback`: a `backup_dir` that is a symlink / reparse point is `backup_failed`.
+- Tests (`tests/test_datev_r21.py`): bad `sid` (`'abc'`, `'1e3'`, `True`) uploads nothing, `get_document` `{}` is `error`, `resolve_client_guid` skips a `True` number. Fixed a contradicting comment in `test_datev_inapp.py`; `capture_provenance` diag text no longer says "not connected"; README: stale checkout holder blocks write-back (fail closed) and how to clear it; urllib slowloris noted (probe only).
+
+### Round 20
+- `checkout_label` / `is_my_checkout` work from `checkout_user` / `checkout_computer` without the `checked_out` flag; `writeback` with the flag absent/`None`/`False` but a holder named is `checked_out_self` (own) or `locked` (other, with `checkout_by`).
+- `writeback`: `comment` must be `str`/`None` (else `error` before any server call); empty remote bytes are `error`; a falsy `backup_dir` other than `None`/`''` is `backup_failed`.
+- `capture_provenance`: non-bytes or empty `opened_bytes` give `(None, None)` (an empty baseline hash can never allow a write-back).
+- `make_curl_sso_transport(timeout=None)` (and non-number / bool / <= 0 / nan) raises `DatevError` at construction.
+- Docs: README/CHANGELOG no longer claim that `connect()` reads `auth`/`user`/`password`; write-back and timeout wording corrected; `DatevUnparseableResponse` mapping is in `file_document`; stale references (loopback default, project docs, CLAUDE.md, kill.sh) removed.
+- Tests: `tests/test_datev_r20.py`; shadowed duplicate `basis_dir` tests removed; two weak assertions pinned (exact verdict `locked`, `_Refused`). Two old tests that pinned "flag False => no label / not mine" were updated to the new field-based rule.
+
+### Round 19
+- `DatevService.status()` no longer raises for a bad `DATEV_CONFIG_DIR`: `config_path` None, `config_present` False, `config_error` text.
+- `pick_connection_user`: the SID match prefers active, non-deleted users (falls back to any match).
+- `writeback`: a document with `checked_out` absent/None but a `checkout_user`/`checkout_computer` counts as checked out (fail closed).
+- `writeback`: `edited_bytes` that is not bytes/bytearray/memoryview is refused up front (`error`), before any server call.
+- `datev` logger carries a `NullHandler` (no last-resort stderr output).
+- curl `--max-time` is formatted as a plain decimal (never an exponent, never 0); the derived value is monotonic in `timeout` (20 <= timeout < 30 no longer drops below the 19.99 value).
+
 ### Added
 - Verdict `backup_failed` (`DatevService.writeback`): the local backup could not be written, so the
   server file is NOT overwritten.
@@ -39,6 +83,21 @@ The `pyproject.toml` version is bumped together with the release tag.
   settings override beats a broken file.
 - `inapp`: type guards for the checkout user / SID, `my_dms_id` only when SID-matched; a created but
   unlinked filing is reported as non-retryable (`ok: False`).
+
+### Fixed (audit round 18)
+- T1: `build_curl_args(max_time=30)`; `make_curl_sso_transport` derives curl's `--max-time` from its `timeout` (below it, so the Python wait stays the backstop); the default behaviour is unchanged.
+- T2: `-q` is curl's first argument, so `_curlrc` / `.curlrc` is never read (proxy environment variables are still inherited by design).
+- K1: `DATEV_CONFIG_DIR` set to a non-empty value that is no existing folder raises `DatevError` (no placeholder fallback); an empty value is unset.
+- K2: the helper `resolve_auth_mode` strips the explicit `auth` value; an unknown non-empty value raises `DatevError` (`connect()` does not call it: it is SSO only and ignores `auth` / `user` / `password` of the file).
+- K4: `validate_base_url` accepts only ASCII host labels (`[A-Za-z0-9-_]`) that do not end with `-` (fullwidth letters, `²`, `host-.example` are refused).
+- K5: `pikepdf` is in the `dev` extra so CI runs the pikepdf tests (the package itself stays dependency-free).
+- Write-back re-checks that the structure item still points to the opened file.
+- A missing baseline / remote change date refuses the write-back.
+- `get_document_file` rejects small JSON error / licence envelopes.
+- JSON parsing tolerates a BOM and surrounding whitespace.
+- `resolve_client_guid`: input and GUID validation.
+- Licence classification on 4xx: a bare `63218` still classifies as licence on 400-403 and in 2xx envelopes; only the other 4xx (404/409/410/422 ...) need the recorded phrase / `product 63218` / `K0001928`, and loose words no longer match there.
+- The `user_confirmed` / `checked_out` flags are read strictly.
 
 ### Fixed (audit round 17)
 - urllib pre-flight (R17-1, probe-only transport): `make_urllib_transport` let `http.client`'s checks escape raw or as a
@@ -112,7 +171,7 @@ The `pyproject.toml` version is bumped together with the release tag.
   resolves, `_safe_host` brackets / underscore hosts, the colon-less and status-line header dump, the double-`#`
   `Location`, the config log lines, the synthetic PDF's xref count / `/Size` / offsets (structural; `pikepdf` too when
   installed), the diag breadcrumbs of the capture / write-back / ownership check, `whoami` flags, the singular `folder`
-  key and the validation messages); each was shown to kill its mutation in a copy (`kill.sh`: 33 mutations). Equivalent
+  key and the validation messages); each was shown to kill its mutation in a copy (33 mutations, run by a throw-away script outside the repo). Equivalent
   survivors are justified in that file's docstring. 1469 tests (1372 before round 15).
 - Host-side (not in this repo): `tools/datev_probe/probe_gui.py` must catch the `DatevError` that an invalid typed
   base URL now raises in `connect()` (R15-F3, tracked in the host repository).

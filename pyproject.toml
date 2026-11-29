@@ -25,10 +25,13 @@ Homepage = "https://github.com/tobiasheinrichfaska/datev-dokab"
 Issues = "https://github.com/tobiasheinrichfaska/datev-dokab/issues"
 
 [project.optional-dependencies]
-dev = ["pytest"]
+dev = ["pytest", "pikepdf"]
 
 [tool.setuptools]
 packages = ["datev"]
+
+[tool.setuptools.package-data]
+datev = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

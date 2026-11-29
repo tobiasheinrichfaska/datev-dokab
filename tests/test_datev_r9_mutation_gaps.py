@@ -26,8 +26,8 @@ def _client_with(rows):
 def test_resolve_client_skips_a_row_without_id():                                   # [13]
     with pytest.raises(DatevError):
         _client_with([{"id": "", "number": 5}, {"id": None, "number": 5}]).resolve_client_guid(5)
-    assert _client_with([{"id": "", "number": 5}, {"id": "g", "number": 5}]
-                        ).resolve_client_guid(5)["guid"] == "g"
+    assert _client_with([{"id": "", "number": 5}, {"id": "0c0c0c0c-0000-4000-8000-0000000000a1", "number": 5}]
+                        ).resolve_client_guid(5)["guid"] == "0c0c0c0c-0000-4000-8000-0000000000a1"
 
 
 @pytest.mark.parametrize("attr,call,tail", [("_md_base", "list_clients", "/clients"),   # [23]
@@ -131,11 +131,12 @@ def test_match_entries_treats_missing_desc_as_empty():                          
     assert match_entries(entries, title="x") == []
 
 
-def test_writeback_backup_name_falls_back_when_file_id_has_no_digits(tmp_path):    # [35] (FakeClient only;
-    client, prov, baseline = _connected()           # the real client rejects a missing file id earlier)
+def test_writeback_with_a_file_id_that_no_longer_matches_the_item_writes_nothing(tmp_path):
+    # [35] superseded by r18 I1: a provenance file_id that is not the structure item's file is refused
+    client, prov, baseline = _connected()
     res = DatevService(client).writeback(dict(prov, file_id=None), baseline, b"%PDF e",
                                          backup_dir=str(tmp_path))
-    assert res["verdict"] == "ok" and res["backup_path"].endswith("_f.pdf")
+    assert res["verdict"] == "file_changed" and client.puts == [] and client.uploaded == []
 
 
 @pytest.mark.parametrize("url", ["https://h/p;a=1", "https://h/p?q;r"])

@@ -22,22 +22,91 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import stat
+import math
 import tempfile
+import threading
+import time
+from contextlib import contextmanager
 from datetime import date, datetime
+from typing import Any, Optional, Union
 
 from ._log import diag, logger
 from .provenance import parse_checkout_path
 from .client import MAX_ID, _ascii_id
 from .types import (DatevAuthError, DatevError, DatevLicenseError, DatevMaybeCreated,
-                    DatevNotSent, DatevUnparseableResponse, program_keeps_revisions, shown)
-from .writeback import _GUID_RE, CHECKED_OUT_SELF, LOCKED, OK, decide_save_back
+                    DatevNotSent, DatevUnparseableResponse, clean_text, program_keeps_revisions,
+                    shown)
+from .verdicts import (BACKUP_FAILED, BUSY, ERROR, FILE_CHANGED, MAYBE_WRITTEN, NO_STRUCTURE_ITEM)
+from .types import GUID_RE as _GUID_RE   # one definition (R23-4); alias kept
+from .writeback import CHECKED_OUT_SELF, LOCKED, OK, decide_save_back
+
+
+# (R22-1) One lock per document GUID serialises the whole check -> backup -> upload -> PUT -> read-back sequence of
+# ``DatevService.writeback`` (across service instances in this process), so two concurrent calls from the same
+# baseline can never both pass the guard. The registry is refcounted: an entry exists only while a call holds or
+# waits for it, so it cannot grow without bound.
+_DOC_LOCKS: dict = {}
+_DOC_LOCKS_GUARD = threading.Lock()
+
+
+def _lock_key(doc_guid):
+    """(R23-1) One key per document however the GUID is spelled: stripped, surrounding braces removed, lower-cased."""
+    text = str(doc_guid).strip()
+    if text.startswith("{") and text.endswith("}"):
+        text = text[1:-1].strip()
+    return text.lower()
+
+
+@contextmanager
+def _doc_lock(doc_guid, timeout=None):
+    """Hold the per-document lock; yields ``True`` once acquired. ``timeout=None`` blocks until it is free (not
+    cancellable); a number tries for at most that many seconds and yields ``False`` on expiry (the body then runs
+    WITHOUT the lock - the caller must check). The lock is not re-entrant."""
+    key = _lock_key(doc_guid)
+    with _DOC_LOCKS_GUARD:
+        entry = _DOC_LOCKS.get(key)
+        if entry is None:
+            entry = _DOC_LOCKS[key] = [threading.Lock(), 0]
+        entry[1] += 1
+    acquired = False
+    try:
+        if timeout is None:
+            acquired = entry[0].acquire()
+        else:
+            acquired = entry[0].acquire(timeout=min(float(timeout), threading.TIMEOUT_MAX))
+        yield acquired
+    finally:
+        if acquired:
+            entry[0].release()
+        with _DOC_LOCKS_GUARD:
+            entry[1] -= 1
+            if entry[1] == 0:
+                _DOC_LOCKS.pop(key, None)
 
 
 def sha256(data) -> str:
     return hashlib.sha256(data or b"").hexdigest()
 
 
-def _write_backup_atomic(path, data):
+_REPLACE_ATTEMPTS = 5
+_REPLACE_DELAYS = (0.05, 0.1, 0.2, 0.4)      # between attempts (Windows: a virus scanner / indexer may hold the file briefly)
+
+
+def _replace_with_retry(src, dst, sleep=None):
+    """``os.replace`` retried on ``PermissionError`` (a transient sharing violation on Windows): up to 5 attempts
+    with short growing sleeps, then the last error propagates (-> ``backup_failed``). Other errors are not retried."""
+    sleep = sleep or time.sleep
+    for attempt in range(_REPLACE_ATTEMPTS):
+        try:
+            return os.replace(src, dst)
+        except PermissionError:
+            if attempt == _REPLACE_ATTEMPTS - 1:
+                raise
+            sleep(_REPLACE_DELAYS[min(attempt, len(_REPLACE_DELAYS) - 1)])
+
+
+def _write_backup_atomic(path, data, _sleep=None):
     """Write ``data`` to ``path`` atomically: a temp file in the SAME directory (so ``os.replace`` is
     a rename, not a copy), flushed + fsynced, then swapped in. A failure at any point removes the
     temp file and re-raises; an existing backup of the same name is never truncated or half-written
@@ -54,13 +123,50 @@ def _write_backup_atomic(path, data):
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp, path)
+        _replace_with_retry(tmp, path, _sleep)
     except BaseException:
         try:
             os.remove(tmp)
         except OSError:
             pass
         raise
+
+
+_FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+_LINK_REPARSE_TAGS = frozenset({getattr(stat, "IO_REPARSE_TAG_SYMLINK", 0xA000000C),
+                                getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)})
+
+
+def _is_link_stat(st):
+    """(R22-3) Pure decision on an ``lstat`` result: a POSIX symlink, or a Windows reparse point whose tag is a
+    symlink or a junction (mount point). Other reparse points (OneDrive / cloud placeholders, dedup, WSL ...) are
+    ordinary folders for this purpose and pass. A reparse point whose tag cannot be read is refused (fail closed)."""
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    if getattr(st, "st_file_attributes", 0) & _FILE_ATTRIBUTE_REPARSE_POINT:
+        tag = getattr(st, "st_reparse_tag", None)
+        return tag is None or tag in _LINK_REPARSE_TAGS
+    return False
+
+
+def _refuse_link_dir(directory):
+    """(R21-4) A backup directory that is a symlink / junction (its LAST component) is refused with ``OSError``
+    (-> ``backup_failed``): the undo copy must land where the caller said, not wherever a planted link points. A
+    not-yet-existing directory and a normal directory pass. (Links in PARENT components are not refused: legitimate
+    setups such as a redirected profile folder or a mapped drive use them.) (R22-3) Trailing path separators are
+    stripped first (``lstat("link/")`` follows the link on POSIX), and on Windows only symlink / junction reparse
+    tags count, not every reparse point (OneDrive placeholders must keep working)."""
+    directory = os.fspath(directory)
+    seps = os.sep + (os.altsep or "")
+    stripped = directory.rstrip(seps)
+    if stripped and os.path.splitdrive(stripped)[1]:    # a bare root ("/", "C:\\") keeps its separator
+        directory = stripped
+    try:
+        st = os.lstat(directory)
+    except FileNotFoundError:
+        return
+    if _is_link_stat(st) or os.path.islink(directory):
+        raise OSError("Sicherungsordner ist ein Link - abgelehnt.")
 
 
 def _now_iso():
@@ -93,9 +199,10 @@ def pick_connection_user(users, my_sid=None):
         parsed.append({"id": u.get("id"), "name": u.get("display_name") or u.get("name"),
                        "sid": sid, "active": active})
     if my_sid:
-        for u in parsed:
-            if u["sid"] and u["sid"].lower() == str(my_sid).lower() and u["id"]:
-                return {"id": u["id"], "name": u["name"], "sid": u["sid"]}
+        matches = [u for u in parsed
+                   if u["sid"] and u["sid"].lower() == str(my_sid).lower() and u["id"]]
+        for u in [m for m in matches if m["active"]] + matches:
+            return {"id": u["id"], "name": u["name"], "sid": u["sid"]}
     for u in parsed:
         if u["active"] and u["id"]:
             return {"id": u["id"], "name": u["name"], "sid": u["sid"]}
@@ -113,7 +220,7 @@ def checkout_label(doc):
     None. The DMS document carries ``checkout_user`` (a User ``{name, id}``) + ``checkout_computer``
     (the machine name, e.g. ``WTS (USER_4)``). Used to show 'ausgecheckt von …' instead of a bare
     'checked out' — so the user can tell their OWN checkout (the normal flow) from someone else's."""
-    if not isinstance(doc, dict) or not doc.get("checked_out"):
+    if not isinstance(doc, dict):
         return None
     user = doc.get("checkout_user")
     name = _text_of(user.get("name") if isinstance(user, dict) else None)
@@ -141,15 +248,17 @@ def is_my_checkout(doc, *, my_machine, my_user, my_dms_id=None):
 
     The DMS user id (``checkout_user.id``) is kept as an ADDITIONAL accept signal, but it is NOT
     reliable on its own: a re-provisioned Nutzer leaves the checkout stamped with a now-DELETED
-    GUID that differs from the live connection's (a DATEV-side data problem — see project docs /
-    DATEV ticket), so we never *require* it. ``my_machine`` is accepted for signature/diagnostic
+    GUID that differs from the live connection's (a DATEV-side data problem - a DATEV-side
+    data problem), so we never *require* it. ``my_machine`` is accepted for signature/diagnostic
     stability but no longer gates the decision.
 
     CONSERVATIVE: with neither the session user nor the DMS id confirmed → False, so a checkout by
     ANOTHER user (a different ``(windows-user)``) BLOCKS the write-back. (The caller logs the live
     inputs so the match can be verified on a live system.)"""
-    if not isinstance(doc, dict) or not doc.get("checked_out"):
+    if not isinstance(doc, dict):
         return False
+    # (works from the holder fields alone: DATEV may omit/None the ``checked_out`` flag while it names
+    # a holder; with neither holder field the result is False anyway)
     cc = str(doc.get("checkout_computer") or "")
     m = re.search(r"\(([^)]+)\)", cc)
     sess_user = m.group(1).strip() if m else ""
@@ -332,11 +441,25 @@ def resolve_structure_item(structure_items, path_file_id=None):
     return {"id": chosen["id"], "document_file_id": chosen.get("document_file_id")}
 
 
+def _validate_writeback_args(provenance, baseline, edited_bytes, comment) -> Optional[dict]:
+    """The input checks of ``writeback`` that run before any server call: the error result, or ``None`` if fine."""
+    if not isinstance(edited_bytes, (bytes, bytearray, memoryview)):
+        return {"ok": False, "verdict": ERROR, "error": "Keine Daten zum Zurückschreiben."}
+    if not edited_bytes:       # never overwrite a DATEV document with an empty file
+        return {"ok": False, "verdict": ERROR, "error": "Keine Daten zum Zurückschreiben."}
+    if not isinstance(provenance, dict) or not isinstance(baseline, dict):
+        return {"ok": False, "verdict": ERROR, "error": "Ungültige Herkunftsdaten."}   # R11-5
+    if comment is not None and not isinstance(comment, str):
+        return {"ok": False, "verdict": ERROR, "error": "Ungültiger Kommentar."}
+    return None
+
+
 class DatevService:
     """Live in-app DATEV operations over an (injected) ``DatevConnectClient``. DATEV-mode
     only; built lazily by the host when the user's settings enable DATEV mode."""
 
-    def __init__(self, client, feature=None, my_sid=None, base_url=None):
+    def __init__(self, client: Any, feature: Optional[str] = None, my_sid: Optional[str] = None,
+                 base_url: Optional[str] = None) -> None:
         self._client = client
         self.feature = feature if isinstance(feature, str) else None   # /info said 5 / ["DMS"]: unknown
         self._my_sid = my_sid
@@ -344,11 +467,12 @@ class DatevService:
 
     # --- construction (the only live-wired part) ---------------------------
     @classmethod
-    def connect(cls, settings=None, client=None, my_sid=None):
+    def connect(cls, settings: Optional[dict] = None, client: Any = None,
+                my_sid: Optional[str] = None) -> "DatevService":
         """Build a live service: an SSO-curl ``DatevConnectClient`` against the configured
         DMS base, probed once with ``GET /info`` (→ ``feature``). ``client`` may be injected
         (tests / a pre-built client); otherwise it is constructed from ``settings``
-        (``dms_base_url`` override, else the loopback default)."""
+        (``dms_base_url`` override, else the placeholder host)."""
         base = None
         if client is None:
             from .config import dms_base_url, self_signed_allowed, load_config, validate_base_url
@@ -356,7 +480,7 @@ class DatevService:
             from .client import DatevConnectClient
             from .types import DatevConfig
             # Resolve the DMS host:port from (1) a settings override, then (2) the
-            # ``datev.config.json`` next to the exe, then (3) the loopback default. The file
+            # ``datev.config.json`` next to the exe, then (3) the placeholder host. The file
             # was previously IGNORED here — connect() only ever read the settings override, so
             # a shipped datev.config.json never took effect (v3.10.0 bug). dms_base_url() pins
             # the /datev/api/dms/v2 path onto whichever host:port wins.
@@ -398,14 +522,22 @@ class DatevService:
         # Surface WHERE we connected (base_url) + WHICH config file drove it, so the user can
         # see/diagnose the host instead of a hidden default (v3.10.0: "I can not see the path").
         from .config import basis_dir, CONFIG_NAME
-        cfg_path = str(basis_dir() / CONFIG_NAME)
-        return {"ok": True, "connected": self.feature is not None,
-                "feature": self.feature, "keeps_revisions": keeps,
-                "base_url": self._base_url, "config_path": cfg_path,
-                "config_present": (basis_dir() / CONFIG_NAME).is_file()}
+        cfg_path, cfg_present, cfg_error = None, False, None
+        try:
+            path = basis_dir() / CONFIG_NAME
+            cfg_path, cfg_present = str(path), path.is_file()
+        except DatevError as e:      # a bad DATEV_CONFIG_DIR is diagnosed, not raised
+            cfg_error = clean_text(e)
+        out = {"ok": True, "connected": self.feature is not None,
+               "feature": self.feature, "keeps_revisions": keeps,
+               "base_url": self._base_url, "config_path": cfg_path,
+               "config_present": cfg_present}
+        if cfg_error:
+            out["config_error"] = cfg_error
+        return out
 
     # --- on open: capture provenance + baseline ----------------------------
-    def capture_provenance(self, path, opened_bytes):
+    def capture_provenance(self, path: Any, opened_bytes: Any) -> tuple:
         """If ``path`` is a DATEV checkout path, return ``(provenance, baseline)`` else
         ``(None, None)``. ``provenance`` = ``{doc_guid, file_id, structure_item_id,
         correspondence_partner_guid, source_name}`` (persisted on the node); ``baseline`` =
@@ -413,6 +545,10 @@ class DatevService:
         opened file IS the server file at open, so its hash is the content guard)."""
         parsed = parse_checkout_path(path)
         if not parsed.get("doc_guid"):
+            return None, None
+        if not isinstance(opened_bytes, (bytes, bytearray, memoryview)) or not len(opened_bytes):
+            # no (or non-bytes) baseline: an empty-content hash must never allow a write-back
+            diag("[datev] capture_provenance: opened bytes empty or not bytes - no provenance captured")
             return None, None
         doc_guid = parsed["doc_guid"]
         file_id = parsed.get("file_id")
@@ -426,8 +562,8 @@ class DatevService:
             baseline["open_change_dt"] = doc.get("change_date_time")
             baseline["was_checked_out_at_open"] = bool(doc.get("checked_out"))
             prov["correspondence_partner_guid"] = doc.get("correspondence_partner_guid")
-        except Exception:
-            pass
+        except Exception as e:
+            diag(f"[datev] capture_provenance: get_document failed - no baseline: {type(e).__name__}")
         # Resolve the structure item (PUT handle) AND the real server document_file_id from the
         # server — the path number is not reliably a document_file_id (DokOrg CheckOut working-copy
         # id), so writing back with it 404s. The doc_guid is the reliable key.
@@ -451,8 +587,9 @@ class DatevService:
         return prov, baseline
 
     # --- on save: guarded write-back ---------------------------------------
-    def writeback(self, provenance, baseline, edited_bytes, *, user_confirmed=True,
-                  comment=None, backup_dir=None):
+    def writeback(self, provenance: dict, baseline: dict, edited_bytes: Union[bytes, bytearray, memoryview], *,
+                  user_confirmed: bool = True, comment: Optional[str] = None,
+                  backup_dir: Optional[str] = None, lock_timeout: Optional[float] = None) -> dict:
         """Guarded in-place write-back of ``edited_bytes`` to the connected DATEV document.
         Re-reads the server NOW, runs ``decide_save_back`` against the open-time baseline,
         and only on verdict ``ok`` performs upload + ``PUT structure-item`` (after backing up
@@ -462,21 +599,50 @@ class DatevService:
         happens; the in-app host always passes a directory). Each successful write-back adds its own
         ``datev_backup_<doc>_<file_id>.pdf`` (the name carries the file id, which changes with every
         write-back): the backups are the undo history and are never pruned here - that is the caller's job.
-        Returns ``{ok, verdict, ...}``; any non-ok verdict means: do a filesystem save instead."""
-        if not edited_bytes:       # never overwrite a DATEV document with an empty file
-            return {"ok": False, "verdict": "error", "error": "Keine Daten zum Zurückschreiben."}
-        if not isinstance(provenance, dict) or not isinstance(baseline, dict):
-            return {"ok": False, "verdict": "error", "error": "Ungültige Herkunftsdaten."}   # R11-5
+        Returns ``{ok, verdict, ...}``; any non-ok verdict means: do a filesystem save instead.
+
+        (R22-1) Calls for the SAME ``doc_guid`` are serialised by a per-document lock around the whole sequence: a
+        second concurrent call sees the first one's result (``conflict_changed`` / ``file_changed``), never two
+        ``ok`` PUTs from the same baseline. Open decision for the maintainer: ``user_confirmed`` still defaults to
+        ``True`` (a host that forgets to pass the user's real answer overwrites without asking); callers should
+        always pass it explicitly.
+
+        (R23-1) The lock key is the GUID stripped, without surrounding braces, lower-cased. The call BLOCKS while
+        another write-back of the same document runs, and a blocked call cannot be cancelled: call it from a worker
+        thread, not from a UI thread. ``lock_timeout=None`` (default) waits forever; a number (seconds, ``>= 0``) waits
+        at most that long and then returns verdict ``busy`` (``ok: False``) WITHOUT touching the server. The lock is
+        NOT re-entrant: a callback that re-enters ``writeback`` for the same document on the same thread deadlocks
+        unless ``lock_timeout`` is set (then the inner call returns ``busy``)."""
+        if lock_timeout is not None and (isinstance(lock_timeout, bool) or not isinstance(lock_timeout, (int, float))
+                                         or not 0 <= lock_timeout < math.inf):
+            return {"ok": False, "verdict": ERROR, "error": "Ungültiges lock_timeout."}
+        guid = provenance.get("doc_guid") if isinstance(provenance, dict) else None
+        if guid is None:
+            return self._writeback_locked(provenance, baseline, edited_bytes, user_confirmed, comment, backup_dir)
+        with _doc_lock(guid, lock_timeout) as acquired:
+            if not acquired:
+                return {"ok": False, "verdict": BUSY, "error": "Ein anderer Rückschreibevorgang für dieses Dokument läuft."}
+            return self._writeback_locked(provenance, baseline, edited_bytes, user_confirmed, comment, backup_dir)
+
+    def _writeback_locked(self, provenance, baseline, edited_bytes, user_confirmed, comment, backup_dir):
+        early = _validate_writeback_args(provenance, baseline, edited_bytes, comment)
+        if early is not None:
+            return early
         doc_guid = provenance.get("doc_guid")
         file_id = provenance.get("file_id")
         sid = provenance.get("structure_item_id")
         # re-read concurrency state
         try:
-            doc = self._client.get_document(doc_guid) or {}
+            doc = self._client.get_document(doc_guid)
+            if not isinstance(doc, dict) or not doc:
+                return {"ok": False, "verdict": ERROR,
+                        "error": "Ungültige Dokument-Antwort des DATEV-Servers."}
             remote_change_dt = doc.get("change_date_time")
-            checked_out_now = bool(doc.get("checked_out"))
+            checked_out_now = bool(doc.get("checked_out")
+                                   or _text_of(doc.get("checkout_computer"))
+                                   or doc.get("checkout_user"))   # flag absent but a holder named: fail closed
         except Exception as e:
-            return {"ok": False, "verdict": "error", "error": str(e)}
+            return {"ok": False, "verdict": ERROR, "error": clean_text(e)}
         # CHECKOUT STATE decides the path BEFORE any server overwrite is attempted: DATEV refuses an
         # API update_structure_item on a checked-out document ("The document can't be changed because
         # it is checked out" — confirmed live 2026-06-30). So:
@@ -506,7 +672,10 @@ class DatevService:
         try:
             remote_bytes = self._client.get_document_file(file_id)
         except Exception as e:
-            return {"ok": False, "verdict": "error", "error": str(e)}
+            return {"ok": False, "verdict": ERROR, "error": clean_text(e)}
+        if not isinstance(remote_bytes, (bytes, bytearray, memoryview)) or not len(remote_bytes):
+            return {"ok": False, "verdict": ERROR,
+                    "error": "Leere Antwort des DATEV-Servers für die Datei."}
         verdict = decide_save_back(
             user_confirmed=user_confirmed,
             checked_out_by_other_now=False,            # not checked out (handled above)
@@ -519,9 +688,17 @@ class DatevService:
         if sid is None:
             # no durable PUT handle (e.g. structure lookup failed at open) — refuse rather
             # than guess; the UI falls back to a filesystem save.
-            return {"ok": False, "verdict": "no_structure_item"}
+            return {"ok": False, "verdict": NO_STRUCTURE_ITEM}
+        # The structure item must STILL point at the file we opened (someone may have replaced it).
+        try:
+            items = _structure_items_list(self._client.list_structure_items(doc_guid))
+        except Exception as e:
+            return {"ok": False, "verdict": ERROR, "error": clean_text(e)}
+        item = next((it for it in items if _same_id(it.get("id"), sid)), None)
+        if item is None or not _same_id(item.get("document_file_id"), file_id):
+            return {"ok": False, "verdict": FILE_CHANGED}
         backup_path = None
-        if backup_dir:
+        if backup_dir is not None and backup_dir != "":   # only None / '' mean "no backup requested"
             try:
                 # Defense-in-depth: this is a reusable service — never let a doc_guid /
                 # file_id from a (possibly crafted) provenance inject path separators into
@@ -533,6 +710,7 @@ class DatevService:
                     backup_dir, f"datev_backup_{safe_guid}_{safe_fid}.pdf")
                 # (the path is built - and type-checked - BEFORE the directory is created, so a
                 # bytes/int/odd ``backup_dir`` fails without leaving a stray directory behind: R10-3)
+                _refuse_link_dir(backup_dir)
                 os.makedirs(backup_dir, exist_ok=True)
                 _write_backup_atomic(backup_path, remote_bytes or b"")
             except (OSError, ValueError, TypeError) as e:
@@ -540,7 +718,7 @@ class DatevService:
                 # No local undo copy => the (revision-less) overwrite would be irreversible:
                 # abort BEFORE anything is uploaded; the caller falls back to a local save.
                 logger.warning("[datev] writeback backup failed - aborting", exc_info=True)
-                return {"ok": False, "verdict": "backup_failed", "error": str(e)}
+                return {"ok": False, "verdict": BACKUP_FAILED, "error": clean_text(e)}
         # The guard has passed; the upload + PUT are the only steps that actually overwrite.
         # A mid-write network/HTTP/license error (or a non-int sid from a crafted provenance)
         # must surface as a clean verdict, NOT an unhandled exception across the JS bridge —
@@ -550,7 +728,7 @@ class DatevService:
             _ascii_id(sid, "structure_item_id")
             new_file_id = self._client.upload_document_file(edited_bytes)
         except Exception as e:
-            return {"ok": False, "verdict": "error", "error": str(e),
+            return {"ok": False, "verdict": ERROR, "error": clean_text(e),
                     "backup_path": backup_path}
         try:
             res = self._client.update_structure_item(doc_guid, sid, new_file_id,
@@ -567,11 +745,11 @@ class DatevService:
                      and not isinstance(e, (DatevNotSent, DatevAuthError, DatevLicenseError))
                      and (status is None or status >= 500))
             if maybe:
-                return {"ok": False, "verdict": "maybe_written",
+                return {"ok": False, "verdict": MAYBE_WRITTEN,
                         "error": "DATEV hat die Änderung möglicherweise erhalten – in DATEV prüfen",
-                        "detail": str(e), "backup_path": backup_path,
+                        "detail": clean_text(e), "backup_path": backup_path,
                         "new_file_id": new_file_id}
-            return {"ok": False, "verdict": "error", "error": str(e),
+            return {"ok": False, "verdict": ERROR, "error": clean_text(e),
                     "backup_path": backup_path}
         new_prov = dict(provenance)
         new_prov["file_id"] = new_file_id  # structure_item_id stays stable
@@ -589,18 +767,20 @@ class DatevService:
                 "new_change_dt": self._safe_change_dt(doc_guid),
                 "new_sha256": new_sha256}
 
-    def _safe_change_dt(self, doc_guid):
+    def _safe_change_dt(self, doc_guid: Any) -> Optional[str]:
         try:
             return (self._client.get_document(doc_guid) or {}).get("change_date_time")
         except Exception:
             return None
 
     # --- file a NEW document (create) --------------------------------------
-    def resolve_client(self, mandant_number):
-        """Mandant number → ``{guid, name, number}`` (raises via the client if not found)."""
+    def resolve_client(self, mandant_number: Any) -> dict:
+        """Mandant number → ``{guid, name, number}`` (raises via the client if not found).
+
+        Host API (no in-package caller)."""
         return self._client.resolve_client_guid(mandant_number)
 
-    def list_clients(self):
+    def list_clients(self) -> list:
         """All DATEV clients as normalized ``{guid, number, name}`` rows, sorted by number —
         the source for the filing dialog's searchable client dropdown. Raises (via the client)
         when master-data is unreachable; the caller then DISABLES DATEV filing (no client data
@@ -621,7 +801,7 @@ class DatevService:
         out.sort(key=lambda r: (r["number"], r["name"]))
         return out
 
-    def list_placements(self, domain_id=1):
+    def list_placements(self, domain_id: Any = 1) -> list:
         """Folders (and their registers) for a domain — the optional placement pickers in the
         filing dialog. Parses the ``/domains`` tree DEFENSIVELY (the live shape is
         domain→folder→register with reused ids); any shape surprise yields an empty list so the
@@ -645,9 +825,11 @@ class DatevService:
         first = next((d for d in domains if isinstance(d, dict)), None)
         return _parse_folders((first or {}).get("folders") or (first or {}).get("folder") or [])
 
-    def file_document(self, pdf_bytes, *, client_guid, description, domain_id=1,
-                      folder_id=None, register_id=None, structure_name="beleg.pdf",
-                      user_guid=None, document_date=None, fiscal_year=None, fiscal_month=None):
+    def file_document(self, pdf_bytes: Union[bytes, bytearray, memoryview], *, client_guid: str,
+                      description: str, domain_id: Any = 1, folder_id: Any = None,
+                      register_id: Any = None, structure_name: str = "beleg.pdf",
+                      user_guid: Optional[str] = None, document_date: Optional[str] = None,
+                      fiscal_year: Optional[int] = None, fiscal_month: Optional[int] = None) -> dict:
         """Create a NEW DATEV document from ``pdf_bytes`` (upload → create). Returns
         ``{ok, provenance}`` where provenance connects the working doc to the new document.
         ``user_guid`` defaults to the SID-matched connection user. ``document_date`` (ISO) sets
@@ -719,7 +901,7 @@ class DatevService:
     def _is_my_checkout(self, doc):
         """Is ``doc`` checked out by the CONNECTING user (the normal DokOrg edit flow)? Decided by
         the Windows **session user** in ``checkout_computer`` (the machine label / Nutzer-GUID / SID
-        are unreliable here — see CLAUDE.md / DATEV ticket), with the DMS user id as a bonus signal.
+        are unreliable here), with the DMS user id as a bonus signal.
         Conservative — unconfirmed ⇒ False ⇒ another user's checkout blocks the write-back.
 
         The breadcrumb logs BOTH sides of the computer/owner comparison (the checkout vs. this
@@ -760,10 +942,13 @@ def _current_user_sid():
         import subprocess
         from datev.transport import system32_exe  # absolute path — never the CWD search (L9)
         out = subprocess.run([system32_exe("whoami.exe"), "/user", "/fo", "csv", "/nh"],
-                             capture_output=True, text=True, timeout=10,
+                             capture_output=True, timeout=10,
                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         # CSV: "DOMAIN\user","S-1-5-…"
-        parts = [p.strip().strip('"') for p in (out.stdout or "").strip().split(",")]
+        raw = out.stdout or b""
+        # bytes decoded as ASCII, errors ignored: the SID is ASCII, the account name (OEM / ANSI umlauts) may not be (R23-3)
+        text = raw if isinstance(raw, str) else bytes(raw).decode("ascii", "ignore")
+        parts = [p.strip().strip('"') for p in text.strip().split(",")]
         for p in parts:
             if p.startswith("S-1-"):
                 return p

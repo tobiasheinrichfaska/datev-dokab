@@ -118,7 +118,12 @@ def test_legal_requests_still_pass_the_checks(monkeypatch):
         status = 200
         headers = {"X": "y"}
 
-        def read(self):
+        _done = False
+
+        def read(self, n=-1):          # (R22-2) _read_capped reads in chunks until EOF (b"")
+            if self._done:
+                return b""
+            self._done = True
             return b"ok"
 
         def __enter__(self):

@@ -77,7 +77,7 @@ def test_connect_without_settings_uses_the_file_or_default_base(monkeypatch):
 
 # --- M5 a null document body is an empty document, not an error ---------------------------------------------------
 
-def test_a_null_document_body_in_writeback_is_a_conflict_not_an_error():
+def test_a_null_document_body_in_writeback_is_an_error_nothing_written():
     class NullDoc(FakeClient):
         def get_document(self, doc_id):
             return None
@@ -86,7 +86,7 @@ def test_a_null_document_body_in_writeback_is_a_conflict_not_an_error():
     prov = {"doc_guid": ti.GUID, "file_id": 9085411, "structure_item_id": 9085409}
     baseline = {"open_change_dt": None, "was_checked_out_at_open": False, "opened_sha256": sha256(b"%PDF original")}
     res = DatevService(client).writeback(prov, baseline, b"x")
-    assert res["verdict"] == "conflict_content" and client.puts == []
+    assert res["verdict"] == "error" and client.puts == []   # r18 W1: null doc = no usable state
 
 
 # --- M6 urllib default timeout ------------------------------------------------------------------------------------
@@ -99,7 +99,7 @@ def test_the_default_urllib_timeout_is_thirty_seconds(monkeypatch):
         status = 200
         headers = {}
 
-        def read(self):
+        def read(self, n=-1):
             return b""
 
         def __enter__(self):
