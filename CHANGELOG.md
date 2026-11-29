@@ -40,6 +40,28 @@ The `pyproject.toml` version is bumped together with the release tag.
 - `inapp`: type guards for the checkout user / SID, `my_dms_id` only when SID-matched; a created but
   unlinked filing is reported as non-retryable (`ok: False`).
 
+### Fixed (audit round 12)
+- Credentials in errors (R12-1): the `base_url` errors (`validate_base_url`, so also `DatevService.connect`) show
+  only `scheme://host` of a rejected value, never `user:password@`, the path/query or urlparse's own text (a
+  `user:pw/x@host` value leaves part of the password in the "port" it complains about); the error carries no
+  chained `urlparse` exception either.
+- `types.shown` (R12-I1): an `int` subclass whose `bit_length` raises no longer breaks the "never raises" promise.
+- Tests (R12-2): the 12 real survivors of the round-12 mutation run (130 fresh AST mutants, 29 survived) are
+  pinned, one test each, every one shown to kill its mutation in a copy (`tests/test_datev_r12_mutation_gaps.py`:
+  `description` key of the create payload, `writeback` re-read failure is a verdict and never `None`,
+  `documentstates` URL, explicit `auth: sso`, `file_document` defaults `domain_id=1` / `beleg.pdf`, the `clients`
+  envelope of the service, the `document-files` and `structure-items` URLs, the created-unlinked `http_status`,
+  the `correspondence_partner_guid` key of a captured provenance, the JSON `Accept` header); the 17 equivalent
+  survivors are justified in that file's docstring. 1305 tests (1251 before round 12; 40 new in
+  `tests/test_datev_r12_secrets.py`).
+- Scope correction (R12-I2), no code change: only the CREATE fields, GUIDs, dates, the description and the
+  `base_url` are guaranteed to fail as `DatevError`. A numeric id with more than 4300 digits given to a read /
+  delete method fails in `build_url` with its documented `ValueError`, and a non-JSON-serialisable `comment` /
+  `payload` raises `TypeError` from `json.dumps`; the sentence "an invalid caller value is always a
+  `DatevError`" of the PR text was broader than the code.
+- Accepted, not changed (R12-I3): `https://h:0080` is accepted; a settings override that is `""`/`None` falls
+  through to the config file (documented host normalisation).
+
 ### Fixed (audit round 11)
 - Invalid caller values (R11-1): an int with more than 4300 digits, or an object whose `__str__` raises, in a
   create field, a GUID, a date, the description or a `base_url` is a `DatevError` again; the raw `ValueError`
