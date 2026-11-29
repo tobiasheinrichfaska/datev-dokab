@@ -40,6 +40,27 @@ The `pyproject.toml` version is bumped together with the release tag.
 - `inapp`: type guards for the checkout user / SID, `my_dms_id` only when SID-matched; a created but
   unlinked filing is reported as non-retryable (`ok: False`).
 
+### Fixed (audit round 13)
+- Bounded hint (R13-1): the `scheme://host` hint of a rejected `base_url` cuts scheme and host at 60 characters
+  (with an ellipsis), so a 100k-character host no longer produces a 100k-character message.
+- Credentials in errors (R13-I1): a userinfo whose password contains `/`, `?` or `#` (`https://user:pa/ss@host`,
+  `https://pa?ss@host`) is split by `urlparse` so that part of the secret looks like the host; whenever the raw
+  value contains an `@` that is not inside the parsed netloc, the hint shows only `<Zugangsdaten entfernt>://`
+  plus the (hostname characters of the) text after the LAST `@`, never anything before an `@`. Property-style
+  test with random secrets over a hostile alphabet.
+- `load_config` (R13-I2): a `ValueError` / `RecursionError` while parsing the config (whose `doc` / `object`
+  hold the whole file text incl. the password) is re-raised as `DatevError` OUTSIDE the `except` block, so
+  neither `__cause__` nor `__context__` carries it; an `OSError` keeps its cause.
+- curl stderr (R13-I3): the text echoed in `SSO/curl fehlgeschlagen: ...` is capped at 500 characters.
+- Tests (R13-2): the 10 real survivors of the round-13 mutation run (150 fresh AST mutants, 33 survived) are
+  pinned, one test each, every one shown to kill its mutation in a copy (`tests/test_datev_r13_mutation_gaps.py`:
+  `connect` feature key, `domains` method, default transport verifies TLS (no `-k`), `is_loopback` on an
+  unparseable URL, `list_documents` default query, `file_document` success `http_status`, synthetic PDF content
+  stream, default System32 `curl.exe`, `_same_id(None, ...)`, `whoami` in text mode); the 23 equivalent survivors
+  are justified in that file's docstring. 1338 tests (1305 before round 13).
+- Known, not changed: `self_signed_allowed` called directly with an unparseable URL still raises the
+  `ValueError` of `urlparse`; every caller validates the URL first.
+
 ### Fixed (audit round 12)
 - Credentials in errors (R12-1): the `base_url` errors (`validate_base_url`, so also `DatevService.connect`) show
   only `scheme://host` of a rejected value, never `user:password@`, the path/query or urlparse's own text (a
