@@ -3,6 +3,7 @@
 """Connection config:
 a ``datev.config.json`` next to the exe ({base_url, auth, user, password, verify_tls}),
 loopback-aware self-signed TLS, and auth-mode resolution."""
+import ipaddress
 import re
 import unicodedata
 import json
@@ -212,7 +213,18 @@ def validate_base_url(raw):
         # a port is present ("h:" / "h:0"): it must be a real one, 1..65535
         if p.port is None or not 1 <= p.port <= 65535:
             raise DatevError(f"Ungültige DATEV-Adresse {_url_hint(raw)}: ungültiger Port.")
-    if not p.netloc.rsplit("@", 1)[-1].startswith("["):     # IPv6 literal: urlparse validated it
+    if p.netloc.rsplit("@", 1)[-1].startswith("["):
+        # (R17-2) urlparse only checks that a bracketed host starts with ``v<hex>.`` (IPvFuture) and otherwise accepts
+        # anything: '[vF.{a,b}]', '[v1.-o]' and '[v1."x]' passed. DATEV is reached by an IPv6 ADDRESS or a name, so
+        # the text in the brackets must be one (no zone id: '%' is refused above). Nothing of it is echoed.
+        try:
+            ipaddress.IPv6Address(hostport[1:hostport.find("]")])
+            valid_literal = True
+        except ValueError:
+            valid_literal = False
+        if not valid_literal:
+            raise DatevError("Ungültige DATEV-Adresse: ungültiges IPv6-Literal.")
+    else:
         if host.endswith("."):                   # a fully-qualified name: ONE trailing dot is fine
             host = host[:-1]
         for label in host.split("."):
