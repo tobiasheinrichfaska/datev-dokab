@@ -3,6 +3,7 @@
 """Connection config:
 a ``datev.config.json`` next to the exe ({base_url, auth, user, password, verify_tls}),
 loopback-aware self-signed TLS, and auth-mode resolution."""
+import re
 import unicodedata
 import json
 import os
@@ -57,6 +58,7 @@ def load_config(path=None):
     candidates = [Path(path)] if path else [basis_dir() / CONFIG_NAME]
     for p in candidates:
         p = Path(p)
+        unusable = None
         try:
             text = _decode_config(p.read_bytes())
             if not text.strip():
@@ -69,9 +71,16 @@ def load_config(path=None):
                 logger.warning("[datev] config %s is a dangling symlink", p)
                 raise DatevError(f"{p.name} ist nicht lesbar ({p}): {e}") from e
             continue
-        except (OSError, ValueError, RecursionError) as e:      # JSONDecodeError/UnicodeDecodeError are ValueErrors
+        except OSError as e:
             logger.warning("[datev] config %s unusable: %s", p, e)
             raise DatevError(f"{p.name} ist nicht lesbar ({p}): {e}") from e
+        except (ValueError, RecursionError) as e:   # JSONDecodeError/UnicodeDecodeError are ValueErrors
+            # (R13-I2) their ``.doc`` / ``.object`` hold the WHOLE config text incl. the password: keep only
+            # the message and raise OUTSIDE the except block, so neither __cause__ nor __context__ carries it.
+            logger.warning("[datev] config %s unusable: %s", p, e)
+            unusable = str(e)
+        if unusable is not None:
+            raise DatevError(f"{p.name} ist nicht lesbar ({p}): {unusable}")
         if not isinstance(cfg, dict):
             logger.warning("[datev] config %s is not a JSON object", p)
             raise DatevError(f"{p.name} ({p}) muss ein JSON-Objekt sein, nicht "
@@ -116,6 +125,14 @@ def _url_hint(raw):
         host = p.hostname
     except ValueError:
         return "<Adresse nicht lesbar>"
+    if "@" in raw and "@" not in p.netloc:
+        # A '/', '?' or '#' inside the userinfo ends urlparse's netloc EARLY: ``https://u:pa/ss@host`` or
+        # ``https://pa?ss@host`` would show "pa" as the host. Never show anything before an '@' (R13-I1):
+        # only the text after the LAST '@', cut at the first path boundary, reduced to hostname characters.
+        tail = re.split(r"[/?#]", raw.rsplit("@", 1)[-1], maxsplit=1)[0]
+        tail = tail.rsplit(":", 1)[0] if not tail.endswith("]") else tail
+        tail = "".join(c for c in tail if c.isalnum() or c in "-_.[]:")
+        return f"<Zugangsdaten entfernt>://{_cut(tail)}" if tail else "<Zugangsdaten entfernt>"
     if not host:
         return "<kein Host>"
     return f"{_cut(p.scheme)}://{_cut(host)}"

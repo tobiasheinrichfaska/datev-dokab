@@ -205,6 +205,9 @@ def with_get_retry(once, sleep=time.sleep, delay=2):
     return call
 
 
+_CURL_ERR_MAX = 500
+
+
 def make_curl_sso_transport(allow_self_signed=False, timeout=40, curl=None):
     # Every curl stream goes to a FILE (status via -w, body via -o, headers via -D, stderr too),
     # so we never read through OS pipes. That matters on timeout: subprocess.run(capture_output)
@@ -275,6 +278,8 @@ def make_curl_sso_transport(allow_self_signed=False, timeout=40, curl=None):
             if status == 0:  # curl itself failed (no HTTP exchange) — surface its stderr
                 with open(paths["err"], "rb") as f:
                     err = f.read().decode("utf-8", "replace").strip()
+                if len(err) > _CURL_ERR_MAX:       # (R13-I3) bounded: the text goes into the UI / log
+                    err = err[:_CURL_ERR_MAX] + "…"
                 msg = f"SSO/curl fehlgeschlagen: {err or 'kein Statuscode (curl.exe vorhanden?)'}"
                 if rc in CURL_NOT_SENT or _never_sent(rc, appconnect, size_upload):
                     raise DatevNotSent(msg)    # never left: safe to retry / not "maybe created"
