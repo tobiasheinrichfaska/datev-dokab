@@ -26,7 +26,8 @@ pip install -e .[dev] && pytest   # development
 
 ## Configuration
 
-`datev.config.json` (`base_url`, `auth`, `user`, `password`, `verify_tls`) is read **only next to
+`datev.config.json` (`base_url`, `verify_tls` are used by `DatevService.connect`; `auth`, `user` and `password` are **not**
+read by `connect()`, which is SSO only - `datev.config.resolve_auth_mode` is a helper without a live caller) is read **only next to
 the executable** when frozen, or from the folder named by the environment variable
 `DATEV_CONFIG_DIR` (source/dev runs), otherwise from the folder containing the `datev` package.
 It is **never** read from the current working directory. (When pip-installed, "the folder containing the
@@ -54,7 +55,7 @@ The built-in default host `your-datev-server:58452` is a placeholder; set the re
 - The config is never taken from the CWD (a planted file next to a received document could redirect
   SSO traffic to an attacker host).
 - `curl.exe`/`whoami.exe` are invoked by absolute System32 path.
-- Write-back is guarded: any non-ok verdict writes nothing. DokAb keeps no revision, so an accepted
+- Write-back is guarded: every verdict decided before the upload (`declined`, `locked`, `checked_out_self`, the `conflict_*` verdicts, `file_changed`, `no_structure_item`, `backup_failed` and `error` from the input checks) writes nothing; `maybe_written` and an `error` after the upload/`PUT` was attempted may have written (see `backup_path` / `new_file_id` in the result). DokAb keeps no revision, so an accepted
   write-back is a permanent overwrite (callers should back up first, as `DatevService` does).
 - Outcome contracts: `DatevNotSent` (a `DatevError`, status `None`) means the request never left
   (connect refused, DNS, TLS handshake, `curl.exe` missing, temp-file error) - safe to retry, and
@@ -69,16 +70,17 @@ The built-in default host `your-datev-server:58452` is a placeholder; set the re
   therefore a maybe-sent `DatevError` (`maybe_created` / `maybe_written`), never a `DatevAuthError`; a
   clean exit with 401 is still `DatevAuthError`, and any other status with an abnormal exit is a response.
 - `DatevUnparseableResponse` (a `DatevError`, exported in `__all__`) means the server answered but the
-  body could not be read (truncated or not JSON). `create_document` maps it to a created-but-unlinked
+  body could not be read (truncated or not JSON). `file_document` (not `create_document`, which re-raises it) maps it to a created-but-unlinked
   filing, see the result keys below.
 - `DatevService.writeback` verdict `maybe_written` (`ok: False`, German text "DATEV hat die Änderung
   möglicherweise erhalten – in DATEV prüfen"): the `PUT` failed with no status or a 5xx, so DATEV may
   already hold the edit. It is **never retried automatically** (DokAbRev/DMS would keep a second
   revision); the result carries `backup_path` and `new_file_id`. A 4xx/401/license/not-sent PUT stays `error`.
+- In `writeback`, a `get_document` answer that is `null` or not a dict is an `error` verdict (nothing is written); `comment` must be a string or `None` and `backup_dir` only `None`/`''` (any other falsy value is `backup_failed`); an empty remote file, an empty opened baseline (`capture_provenance` returns `(None, None)`) and non-bytes input are refused. A holder in `checkout_user` / `checkout_computer` counts as a checkout even when `checked_out` is absent, `null` or `false` (own: `checked_out_self`, other: `locked`).
 - `-k` (self-signed TLS) trust is **all-or-nothing**: there is no pinning. It is enabled for loopback
   hosts, the built-in default host and any host with `verify_tls: false`; SSO (Negotiate) then runs
   over an unverified channel, so use it only on a trusted internal network.
-- Response size is **not capped** (only curl's `--max-time` bounds a call: the transport's `timeout` (default 40 s) controls the cap, curl gets `timeout - 10` s = 30 s by default, and the Python wait stays the larger backstop); the DATEV server is
+- Response size is **not capped** (only curl's `--max-time` bounds a call: the transport's `timeout` (default 40 s) controls the cap, curl gets `--max-time` = `max(timeout - 10, 15)` s for `timeout >= 20` (30 s by default), else `0.75 * timeout`, and the Python wait stays the larger backstop; `timeout` must be a number > 0, `make_curl_sso_transport(timeout=None)` raises `DatevError` at construction - there is no "no timeout" mode); the DATEV server is
   assumed to be trusted.
 - The `urllib` transport (`make_urllib_transport`, Basic auth) exists for the standalone probe only; it
   does not follow redirects, but it does not enforce https either (plain `http://` is accepted; any other
@@ -148,7 +150,7 @@ stays on the server unreferenced (the results carry `file_id` / `new_file_id` so
 fsync, `os.replace`): a failed refresh never truncates the previous backup of the same document. If the
 backup cannot be written (an `OSError`, including the atomic path, or an unusable `backup_dir` such as a NUL
 or non-string value) the verdict is `backup_failed` and nothing is uploaded or `PUT`; `backup_dir=None`/`''`
-means no backup is requested. Every successful write-back keeps its own backup
+means no backup is requested (any other falsy value such as `0`, `False`, `[]` is `backup_failed`). Every successful write-back keeps its own backup
 `datev_backup_<doc-guid>_<file_id>.pdf` (the file id changes with each write-back, so older backups are not
 replaced: they are the undo history of a revision-less DokAb). Nothing prunes them; deleting old ones is the
 caller's job. An empty
@@ -158,7 +160,7 @@ text stays in `DatevError.body`).
 
 **Diagnostics sink.** `datev._log.diag` is a no-op until the host installs a sink with
 `datev._log.set_diag(fn)` (`fn(msg: str) -> None`; `None` removes it); a failing sink is swallowed.
-`DatevConfig.password` is excluded from `repr()`.
+`DatevConfig.password` is excluded from `repr()`. The `datev` library logger carries a `NullHandler`: the host configures logging (handlers / levels) itself.
 
 ## Trademark notice
 

@@ -2,7 +2,7 @@
 import pytest
 
 from datev import config
-from datev.transport import build_curl_args
+from datev.transport import _Refused, build_curl_args
 from datev.types import DatevError
 
 
@@ -23,7 +23,7 @@ def test_max_time_default_and_param():
 
 @pytest.mark.parametrize("bad", [0, -1, None, "30", True])
 def test_max_time_invalid_refused(bad):
-    with pytest.raises(Exception):
+    with pytest.raises(_Refused):
         _args(max_time=bad)
 
 

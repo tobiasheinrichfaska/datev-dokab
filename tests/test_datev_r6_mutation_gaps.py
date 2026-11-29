@@ -190,7 +190,8 @@ def test_payload_optional_fields_zero_and_empty():
 # --- #105/#107 who has the document checked out ---------------------------------------------------------------------
 def test_checkout_label_cases():
     assert checkout_label({"checked_out": False, "checkout_user": {"name": "A"},
-                           "checkout_computer": "WTS"}) is None
+                           "checkout_computer": "WTS"}) == "A (WTS)"   # round 20: fields, not the flag
+    assert checkout_label({"checked_out": False}) is None
     assert checkout_label({"checked_out": True, "checkout_computer": " WTS (U1) "}) == "WTS (U1)"
     assert checkout_label({"checked_out": True, "checkout_user": {"name": "Anna"}}) == "Anna"
     assert checkout_label({"checked_out": True, "checkout_user": {"name": "Anna"},

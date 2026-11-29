@@ -313,6 +313,10 @@ def make_curl_sso_transport(allow_self_signed=False, timeout=40, curl=None):
     # files there is nothing to drain, so a hung call is killed and surfaced cleanly. timeout (40)
     # > curl's --max-time (30) so curl normally self-reports first; this is the hard backstop.
     # (T1) curl's --max-time is derived from ``timeout`` and stays below it (the Python wait is the backstop).
+    if (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
+            or not (0 < timeout < float("inf"))):
+        # (None would otherwise surface as a raw TypeError at construction; there is no "no timeout" mode)
+        raise DatevError(f"Ungültiges timeout: {timeout!r} (Zahl > 0 erwartet)")
     max_time = _curl_max_time(timeout)
 
     def _mk(prefix, created):

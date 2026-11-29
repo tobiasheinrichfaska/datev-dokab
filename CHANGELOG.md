@@ -4,6 +4,14 @@
 
 The `pyproject.toml` version is bumped together with the release tag.
 
+### Round 20
+- `checkout_label` / `is_my_checkout` work from `checkout_user` / `checkout_computer` without the `checked_out` flag; `writeback` with the flag absent/`None`/`False` but a holder named is `checked_out_self` (own) or `locked` (other, with `checkout_by`).
+- `writeback`: `comment` must be `str`/`None` (else `error` before any server call); empty remote bytes are `error`; a falsy `backup_dir` other than `None`/`''` is `backup_failed`.
+- `capture_provenance`: non-bytes or empty `opened_bytes` give `(None, None)` (an empty baseline hash can never allow a write-back).
+- `make_curl_sso_transport(timeout=None)` (and non-number / bool / <= 0 / nan) raises `DatevError` at construction.
+- Docs: README/CHANGELOG no longer claim that `connect()` reads `auth`/`user`/`password`; write-back and timeout wording corrected; `DatevUnparseableResponse` mapping is in `file_document`; stale references (loopback default, project docs, CLAUDE.md, kill.sh) removed.
+- Tests: `tests/test_datev_r20.py`; shadowed duplicate `basis_dir` tests removed; two weak assertions pinned (exact verdict `locked`, `_Refused`). Two old tests that pinned "flag False => no label / not mine" were updated to the new field-based rule.
+
 ### Round 19
 - `DatevService.status()` no longer raises for a bad `DATEV_CONFIG_DIR`: `config_path` None, `config_present` False, `config_error` text.
 - `pick_connection_user`: the SID match prefers active, non-deleted users (falls back to any match).
@@ -52,7 +60,7 @@ The `pyproject.toml` version is bumped together with the release tag.
 - T1: `build_curl_args(max_time=30)`; `make_curl_sso_transport` derives curl's `--max-time` from its `timeout` (below it, so the Python wait stays the backstop); the default behaviour is unchanged.
 - T2: `-q` is curl's first argument, so `_curlrc` / `.curlrc` is never read (proxy environment variables are still inherited by design).
 - K1: `DATEV_CONFIG_DIR` set to a non-empty value that is no existing folder raises `DatevError` (no placeholder fallback); an empty value is unset.
-- K2: `resolve_auth_mode` strips the explicit `auth` value; an unknown non-empty value raises `DatevError`.
+- K2: the helper `resolve_auth_mode` strips the explicit `auth` value; an unknown non-empty value raises `DatevError` (`connect()` does not call it: it is SSO only and ignores `auth` / `user` / `password` of the file).
 - K4: `validate_base_url` accepts only ASCII host labels (`[A-Za-z0-9-_]`) that do not end with `-` (fullwidth letters, `²`, `host-.example` are refused).
 - K5: `pikepdf` is in the `dev` extra so CI runs the pikepdf tests (the package itself stays dependency-free).
 - Write-back re-checks that the structure item still points to the opened file.
@@ -60,7 +68,7 @@ The `pyproject.toml` version is bumped together with the release tag.
 - `get_document_file` rejects small JSON error / licence envelopes.
 - JSON parsing tolerates a BOM and surrounding whitespace.
 - `resolve_client_guid`: input and GUID validation.
-- Licence classification no longer matches a bare `63218` or loose words on 4xx.
+- Licence classification on 4xx: a bare `63218` still classifies as licence on 400-403 and in 2xx envelopes; only the other 4xx (404/409/410/422 ...) need the recorded phrase / `product 63218` / `K0001928`, and loose words no longer match there.
 - The `user_confirmed` / `checked_out` flags are read strictly.
 
 ### Fixed (audit round 17)
@@ -135,7 +143,7 @@ The `pyproject.toml` version is bumped together with the release tag.
   resolves, `_safe_host` brackets / underscore hosts, the colon-less and status-line header dump, the double-`#`
   `Location`, the config log lines, the synthetic PDF's xref count / `/Size` / offsets (structural; `pikepdf` too when
   installed), the diag breadcrumbs of the capture / write-back / ownership check, `whoami` flags, the singular `folder`
-  key and the validation messages); each was shown to kill its mutation in a copy (`kill.sh`: 33 mutations). Equivalent
+  key and the validation messages); each was shown to kill its mutation in a copy (33 mutations, run by a throw-away script outside the repo). Equivalent
   survivors are justified in that file's docstring. 1469 tests (1372 before round 15).
 - Host-side (not in this repo): `tools/datev_probe/probe_gui.py` must catch the `DatevError` that an invalid typed
   base URL now raises in `connect()` (R15-F3, tracked in the host repository).

@@ -114,7 +114,7 @@ def checkout_label(doc):
     None. The DMS document carries ``checkout_user`` (a User ``{name, id}``) + ``checkout_computer``
     (the machine name, e.g. ``WTS (USER_4)``). Used to show 'ausgecheckt von …' instead of a bare
     'checked out' — so the user can tell their OWN checkout (the normal flow) from someone else's."""
-    if not isinstance(doc, dict) or not doc.get("checked_out"):
+    if not isinstance(doc, dict):
         return None
     user = doc.get("checkout_user")
     name = _text_of(user.get("name") if isinstance(user, dict) else None)
@@ -142,15 +142,17 @@ def is_my_checkout(doc, *, my_machine, my_user, my_dms_id=None):
 
     The DMS user id (``checkout_user.id``) is kept as an ADDITIONAL accept signal, but it is NOT
     reliable on its own: a re-provisioned Nutzer leaves the checkout stamped with a now-DELETED
-    GUID that differs from the live connection's (a DATEV-side data problem — see project docs /
-    DATEV ticket), so we never *require* it. ``my_machine`` is accepted for signature/diagnostic
+    GUID that differs from the live connection's (a DATEV-side data problem - a DATEV-side
+    data problem), so we never *require* it. ``my_machine`` is accepted for signature/diagnostic
     stability but no longer gates the decision.
 
     CONSERVATIVE: with neither the session user nor the DMS id confirmed → False, so a checkout by
     ANOTHER user (a different ``(windows-user)``) BLOCKS the write-back. (The caller logs the live
     inputs so the match can be verified on a live system.)"""
-    if not isinstance(doc, dict) or not doc.get("checked_out"):
+    if not isinstance(doc, dict):
         return False
+    # (works from the holder fields alone: DATEV may omit/None the ``checked_out`` flag while it names
+    # a holder; with neither holder field the result is False anyway)
     cc = str(doc.get("checkout_computer") or "")
     m = re.search(r"\(([^)]+)\)", cc)
     sess_user = m.group(1).strip() if m else ""
@@ -349,7 +351,7 @@ class DatevService:
         """Build a live service: an SSO-curl ``DatevConnectClient`` against the configured
         DMS base, probed once with ``GET /info`` (→ ``feature``). ``client`` may be injected
         (tests / a pre-built client); otherwise it is constructed from ``settings``
-        (``dms_base_url`` override, else the loopback default)."""
+        (``dms_base_url`` override, else the placeholder host)."""
         base = None
         if client is None:
             from .config import dms_base_url, self_signed_allowed, load_config, validate_base_url
@@ -357,7 +359,7 @@ class DatevService:
             from .client import DatevConnectClient
             from .types import DatevConfig
             # Resolve the DMS host:port from (1) a settings override, then (2) the
-            # ``datev.config.json`` next to the exe, then (3) the loopback default. The file
+            # ``datev.config.json`` next to the exe, then (3) the placeholder host. The file
             # was previously IGNORED here — connect() only ever read the settings override, so
             # a shipped datev.config.json never took effect (v3.10.0 bug). dms_base_url() pins
             # the /datev/api/dms/v2 path onto whichever host:port wins.
@@ -423,6 +425,10 @@ class DatevService:
         parsed = parse_checkout_path(path)
         if not parsed.get("doc_guid"):
             return None, None
+        if not isinstance(opened_bytes, (bytes, bytearray, memoryview)) or not len(opened_bytes):
+            # no (or non-bytes) baseline: an empty-content hash must never allow a write-back
+            diag("[datev] capture_provenance: no usable opened bytes - not connected")
+            return None, None
         doc_guid = parsed["doc_guid"]
         file_id = parsed.get("file_id")
         prov = {"doc_guid": doc_guid, "file_id": file_id,
@@ -478,6 +484,8 @@ class DatevService:
             return {"ok": False, "verdict": "error", "error": "Keine Daten zum Zurückschreiben."}
         if not isinstance(provenance, dict) or not isinstance(baseline, dict):
             return {"ok": False, "verdict": "error", "error": "Ungültige Herkunftsdaten."}   # R11-5
+        if comment is not None and not isinstance(comment, str):
+            return {"ok": False, "verdict": "error", "error": "Ungültiger Kommentar."}
         doc_guid = provenance.get("doc_guid")
         file_id = provenance.get("file_id")
         sid = provenance.get("structure_item_id")
@@ -523,6 +531,9 @@ class DatevService:
             remote_bytes = self._client.get_document_file(file_id)
         except Exception as e:
             return {"ok": False, "verdict": "error", "error": str(e)}
+        if not isinstance(remote_bytes, (bytes, bytearray, memoryview)) or not len(remote_bytes):
+            return {"ok": False, "verdict": "error",
+                    "error": "Leere Antwort des DATEV-Servers für die Datei."}
         verdict = decide_save_back(
             user_confirmed=user_confirmed,
             checked_out_by_other_now=False,            # not checked out (handled above)
@@ -545,7 +556,7 @@ class DatevService:
         if item is None or not _same_id(item.get("document_file_id"), file_id):
             return {"ok": False, "verdict": "file_changed"}
         backup_path = None
-        if backup_dir:
+        if backup_dir is not None and backup_dir != "":   # only None / '' mean "no backup requested"
             try:
                 # Defense-in-depth: this is a reusable service — never let a doc_guid /
                 # file_id from a (possibly crafted) provenance inject path separators into
@@ -743,7 +754,7 @@ class DatevService:
     def _is_my_checkout(self, doc):
         """Is ``doc`` checked out by the CONNECTING user (the normal DokOrg edit flow)? Decided by
         the Windows **session user** in ``checkout_computer`` (the machine label / Nutzer-GUID / SID
-        are unreliable here — see CLAUDE.md / DATEV ticket), with the DMS user id as a bonus signal.
+        are unreliable here), with the DMS user id as a bonus signal.
         Conservative — unconfirmed ⇒ False ⇒ another user's checkout blocks the write-back.
 
         The breadcrumb logs BOTH sides of the computer/owner comparison (the checkout vs. this

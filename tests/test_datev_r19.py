@@ -27,7 +27,8 @@ def test_b_sid_prefers_active_not_deleted():
 
 @pytest.mark.parametrize("flag", [None, "absent"])
 @pytest.mark.parametrize("field", ["checkout_user", "checkout_computer"])
-def test_c_lock_fails_closed_without_flag(flag, field):
+def test_c_lock_fails_closed_without_flag(flag, field, monkeypatch):
+    monkeypatch.setenv("USERNAME", "someone-else")
     client, prov, baseline = _connected()
     doc = dict(client.document)
     doc.pop("checked_out", None)
@@ -36,7 +37,7 @@ def test_c_lock_fails_closed_without_flag(flag, field):
     doc[field] = {"name": "Bob", "id": "x"} if field == "checkout_user" else "WTS (BOB)"
     client.document = doc
     res = DatevService(client).writeback(prov, baseline, b"x")
-    assert res["ok"] is False and res["verdict"] in ("locked", "checked_out_self")
+    assert res["ok"] is False and res["verdict"] == "locked"
     assert client.uploaded == [] and client.puts == []
 
 
