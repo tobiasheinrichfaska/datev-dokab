@@ -10,20 +10,13 @@ import json
 import re
 
 from .config import iam_base_url, master_data_base_url
-from .provenance import normalize_id
 from .endpoints import ENDPOINTS, build_url
-from .types import DatevAuthError, DatevError, DatevLicenseError
+from .types import (DatevAuthError, DatevError, DatevLicenseError, DatevMaybeCreated,
+                    DatevNotSent, DatevUnparseableResponse, shown)
+from .writeback import _GUID_RE
 
-_LICENSE_RE = re.compile(r"\b(?:lizenz\w*|licen[sc]\w*)|\b(?:k0001928|63218)\b")
-
-
-def _header(headers, name):
-    """Case-insensitive header lookup (transports differ in header-name casing)."""
-    want = name.lower()
-    for k, v in (headers or {}).items():
-        if str(k).lower() == want:
-            return v
-    return None
+_LICENSE_STRONG = re.compile(r"\bk0001928\b|\bno licen[sc]e found\b", re.IGNORECASE)
+_LICENSE_RE = re.compile(r"\b(?:lizenz\w*|licen[sc]e\w*|k0001928|63218)\b", re.IGNORECASE)
 
 
 def _text(b):
@@ -32,15 +25,59 @@ def _text(b):
     return b or ""
 
 
+_ASCII_INT = re.compile(r"[0-9]{1,19}")
+MAX_ID = 2**63 - 1
+
+
+def _ascii_id(value, what, minimum=1, label=None):
+    """A DATEV numeric id as int in ``minimum``..2**63-1 (``minimum`` is 1 unless a caller says
+    otherwise): an int (never bool/float) or a pure-ASCII digit string of at most 19 digits. Anything
+    else (bool, float, below ``minimum``, > int64, fullwidth/superscript digits, whitespace, a trailing
+    newline, 5000 digits, containers) raises DatevError instead of being coerced. ``label`` is the
+    German name of a CALLER-supplied field (its message must not claim the server sent it); without it
+    the id is one the server (or a checkout path) delivered."""
+    number = None
+    if isinstance(value, bool):
+        pass
+    elif isinstance(value, int):
+        number = value
+    elif isinstance(value, str) and _ASCII_INT.fullmatch(value):
+        number = int(value)
+    if number is not None and minimum <= number <= MAX_ID:
+        return number
+    if label:
+        raise DatevError(f"Ungültige Angabe {label}: {shown(value)}")
+    raise DatevError(f"Ungültige {what} vom DATEV-Server: {shown(value)}")
+
+
+def _is_error_envelope(parsed):
+    """THE rule for a DATEV error/license envelope delivered with a 2xx: a JSON object whose
+    ``error`` or ``error_description`` is truthy. ``"error": null`` (a present but empty field)
+    is not an error."""
+    return isinstance(parsed, dict) and bool(parsed.get("error_description") or parsed.get("error"))
+
+
+_MAX_ERROR_TEXT = 500      # an error MESSAGE never carries more than this (the full body stays in .body)
+
+
 def _error_from_body(text, status, name):
     desc = text
     try:
         parsed = json.loads(text)
         if isinstance(parsed, dict):
             desc = parsed.get("error_description") or parsed.get("error") or text
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):    # deeply nested JSON: keep the raw text
         pass
-    if _LICENSE_RE.search(str(desc or "").lower()):
+    if not isinstance(desc, str):      # a hostile/odd server may send a dict/int here
+        desc = str(desc)
+    # Below 500 (2xx envelope / 4xx = an ANSWER) any whole-word hint classifies. A 5xx is "outcome
+    # unknown" (maybe_created / maybe_written) and counts as a licence refusal ONLY for the recorded
+    # DATEV phrase ("No License found for component K0001928 ..."), never for an incidental word/id.
+    strong_only = isinstance(status, int) and status >= 500
+    licensed = bool((_LICENSE_STRONG if strong_only else _LICENSE_RE).search(desc or ""))
+    if len(desc) > _MAX_ERROR_TEXT:    # a 200 KB error page must not travel into UI/host messages
+        desc = desc[:_MAX_ERROR_TEXT] + "…"
+    if licensed:
         return DatevLicenseError(desc, status, text)
     return DatevError(desc or f"DATEV {name} fehlgeschlagen ({status})", status, text)
 
@@ -69,8 +106,25 @@ class DatevConnectClient:
         if res.status == 401:
             raise DatevAuthError("Nicht autorisiert (401) — Anmeldedaten prüfen.",
                                  res.status, _text(res.body))
-        if res.status >= 300:   # 3xx is never a success here (redirects are not followed)
+        if res.status >= 400:
             raise _error_from_body(_text(res.body), res.status, name)
+        if 300 <= res.status < 400:    # we never follow redirects; a 3xx is not a success
+            raise DatevError(f"DATEV {name}: unerwartete Weiterleitung ({res.status}).",
+                             res.status, _text(res.body))
+        return res
+
+    def _check_envelope(self, res, name):
+        """A license/error envelope can arrive WITH a 2xx status. For calls whose success body is
+        empty (204) or opaque, reject a JSON object carrying ``error``/``error_description``."""
+        text = _text(res.body).lstrip("\ufeff").strip()    # tolerate a UTF-8 BOM
+        if text.startswith("{"):
+            try:
+                parsed = json.loads(text)
+            except (ValueError, RecursionError):
+                return res
+            # ``"error": null`` is a field that is present but empty, not an error
+            if _is_error_envelope(parsed):
+                raise _error_from_body(text, res.status, name)
         return res
 
     def _send(self, name, params=None, query=None, accept="application/json",
@@ -89,10 +143,10 @@ class DatevConnectClient:
     def _as_json(self, res, name):
         try:
             parsed = json.loads(_text(res.body) or "null")
-        except ValueError:
+        except (ValueError, RecursionError):
             raise DatevError(f"Ungültiges JSON von {name}", res.status, _text(res.body))
         # DATEVconnect can return a license/error envelope WITH a 2xx status.
-        if isinstance(parsed, dict) and ("error_description" in parsed or parsed.get("error")):
+        if _is_error_envelope(parsed):
             raise _error_from_body(_text(res.body), res.status, name)
         return parsed
 
@@ -119,7 +173,7 @@ class DatevConnectClient:
         persisted. A >=400 raises (so the status/body still surface via the error path)."""
         res = self._send("document", params={"id": doc_id}, accept="application/json")
         return {"http_status": res.status, "raw_body": _text(res.body),
-                "location": _header(res.headers, "location")}
+                "location": res.headers.get("location")}
 
     def list_structure_items(self, doc_id):
         return self._json("structure_items", params={"id": doc_id})
@@ -143,8 +197,10 @@ class DatevConnectClient:
         want = str(number).strip()
         data = self.list_clients()
         clients = data.get("clients", data) if isinstance(data, dict) else data
-        for c in (clients or []):
-            if not isinstance(c, dict):
+        if not isinstance(clients, list):   # {"a": 1} / 5 / "abc": no usable rows
+            clients = []
+        for c in clients:
+            if not isinstance(c, dict):     # a malformed row is skipped, never an AttributeError
                 continue
             if str(c.get("number", "")).strip() == want:
                 guid = c.get("id")
@@ -175,7 +231,7 @@ class DatevConnectClient:
                              _text(res.body))
         # DATEV returns the id as a STRING, but DocumentCreate.structure_items[].document_file_id
         # is typed integer — sending the string leaves the file unbound (structure-less doc).
-        return normalize_id(file_id)
+        return _ascii_id(file_id, "document_file_id")
 
     # --- exchange / delete (round 2b) ---------------------------------------------------
     def update_structure_item(self, doc_id, structure_item_id, document_file_id,
@@ -183,45 +239,70 @@ class DatevConnectClient:
         """PUT /documents/{id}/structure-items/{sid} — swap the file of a structure item to a
         newly uploaded ``document_file_id`` (in-place file replacement). DokAb overwrites;
         DMS keeps a revision. Returns the HTTP status + raw body."""
-        payload = {"id": int(structure_item_id), "document_file_id": int(document_file_id)}
+        sid = _ascii_id(structure_item_id, "structure_item_id")
+        payload = {"id": sid, "document_file_id": _ascii_id(document_file_id, "document_file_id")}
         if revision_comment:
             payload["revision_comment"] = revision_comment
         body = json.dumps(payload).encode("utf-8")
         res = self._send("structure_item_update",
-                         params={"id": doc_id, "sid": structure_item_id},
+                         params={"id": doc_id, "sid": sid},
                          body=body, content_type="application/json")
+        self._check_envelope(res, "structure_item_update")
         return {"http_status": res.status, "raw_body": _text(res.body)}
 
     def delete_document(self, doc_id):
         """DELETE /documents/{id} — remove our test document (cleanup)."""
         res = self._send("documents_delete", params={"id": doc_id})
+        self._check_envelope(res, "documents_delete")
         return {"http_status": res.status, "raw_body": _text(res.body)}
 
     def create_document(self, payload):
         """POST a DocumentCreate body -> the created Document. The live server may answer 201 with
         an empty body and the new id only in the ``Location`` header, so we fall back to that
-        (and always surface the HTTP status) instead of returning a confusing empty result."""
+        (and always surface the HTTP status) instead of returning a confusing empty result; that
+        also holds when the body is unparseable (a GUID in ``Location`` still names the document;
+        ``DatevUnparseableResponse`` only when no id can be found at all).
+        A result carries ``id`` ONLY when it is a GUID. A timeout / transport failure / 5xx raises
+        ``DatevMaybeCreated`` (the request left; the document may exist). Never retried here."""
         body = json.dumps(payload).encode("utf-8")
-        res = self._send("documents_create", accept="application/json",
-                         body=body, content_type="application/json")
-        text = _text(res.body).strip()
+        try:
+            res = self._send("documents_create", accept="application/json",
+                             body=body, content_type="application/json")
+        except (DatevAuthError, DatevLicenseError):
+            raise                          # the server answered and said no
+        except (DatevMaybeCreated, DatevNotSent):
+            raise                          # NotSent: the request never left -> plain error
+        except DatevError as e:
+            if e.status is not None and e.status < 500:
+                raise                      # 3xx/4xx: the server refused, nothing was created
+            raise DatevMaybeCreated(str(e), e.status, e.body) from e
+        except Exception as e:             # raw transport error (OSError/timeout from urllib …)
+            raise DatevMaybeCreated(f"Verbindungsfehler bei documents_create: {e}") from e
+        text = _text(res.body).lstrip("\ufeff").strip()
         parsed = None
+        unparseable = False
         if text:
             try:
                 parsed = json.loads(text)
-            except ValueError:
-                raise DatevError("Ungültiges JSON von documents_create", res.status, text)
-            if isinstance(parsed, dict) and ("error_description" in parsed or parsed.get("error")):
-                raise _error_from_body(text, res.status, "documents_create")
-        if isinstance(parsed, dict) and parsed.get("id"):
-            parsed.setdefault("http_status", res.status)
+            except (ValueError, RecursionError):
+                unparseable = True         # not fatal yet: a GUID in Location still links it
+        body_id = parsed.get("id") if isinstance(parsed, dict) else None
+        valid_body_id = isinstance(body_id, str) and bool(_GUID_RE.fullmatch(body_id))
+        if _is_error_envelope(parsed) and not valid_body_id:    # a valid id wins over an error field
+            raise _error_from_body(text, res.status, "documents_create")
+        if valid_body_id:
+            parsed["http_status"] = res.status    # OUR status, never a "http_status" the server put in the body
             return parsed
-        # empty/idless body: recover the created id from Location (201 Created)
-        loc = _header(res.headers, "location")
+        # no usable body id: recover the created id from Location (201 Created)
+        loc = res.headers.get("location")
         result = {"http_status": res.status}
         if loc:
             result["location"] = loc
-            result["id"] = loc.rstrip("/").split("/")[-1]
+            last = loc.split("#", 1)[0].split("?", 1)[0].rstrip("/").split("/")[-1]
+            if _GUID_RE.fullmatch(last):   # an id is a GUID, never "documents", a number or empty
+                result["id"] = last
         elif parsed is not None:
             result["body"] = parsed
+        if unparseable and "id" not in result:
+            raise DatevUnparseableResponse("Ungültiges JSON von documents_create", res.status, text)
         return result

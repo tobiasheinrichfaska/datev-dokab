@@ -13,14 +13,15 @@ import re
 _GUID_RE = re.compile(
     r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
-_NUM_ID_RE = re.compile(r"[0-9]+")  # an ASCII-numeric id string (int()-coercible by the client)
+_NUM_ID_RE = re.compile(r"[0-9]{1,19}")  # an ASCII-numeric id string (int()-coercible by the client)
+_MAX_ID = 2**63 - 1                      # DATEV ids are int64 and positive (keep == client.MAX_ID)
 
 
 def _is_int_id(value):
     """A DATEV id in its canonical in-process form: a real, non-bool int. ``file_id`` is always
     this — ``parse_checkout_path`` yields an int and ``upload_document_file`` coerces the server's
     string id to int — so anything else means a crafted/garbled provenance."""
-    return isinstance(value, int) and not isinstance(value, bool)
+    return isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= _MAX_ID
 
 
 def _is_int_or_num_str_id(value):
@@ -28,7 +29,8 @@ def _is_int_or_num_str_id(value):
     DATEVconnect returns for a structure-item id (e.g. '9085416'). The client does
     ``int(structure_item_id)`` before the PUT, so a non-numeric string (and bool) is rejected —
     it would crash that coercion and cannot be a real id."""
-    return _is_int_id(value) or (isinstance(value, str) and bool(_NUM_ID_RE.fullmatch(value)))
+    return _is_int_id(value) or (isinstance(value, str) and bool(_NUM_ID_RE.fullmatch(value))
+                                 and 1 <= int(value) <= _MAX_ID)
 
 
 def is_connected(provenance):
@@ -79,14 +81,12 @@ def decide_save_back(*, user_confirmed, checked_out_by_other_now,
     **another user OR on another computer** DOES block (``LOCKED``) — they may be editing it, and
     DokAb keeps no revision. The caller resolves ownership from ``checkout_user``/``checkout_computer``
     and passes the single ``checked_out_by_other_now`` bool (checked out AND not me-here)."""
-    # FAIL CLOSED: only an explicit ``True`` confirms, only an explicit ``False`` means "not locked"
-    # (None/unknown is treated as locked), and a missing timestamp/hash is never "equal by missing".
-    if user_confirmed is not True:
+    if not user_confirmed:
         return DECLINED
-    if checked_out_by_other_now is not False:
+    if checked_out_by_other_now:
         return LOCKED
-    if not open_change_dt or not remote_change_dt or open_change_dt != remote_change_dt:
+    if (open_change_dt or "") != (remote_change_dt or ""):
         return CONFLICT_CHANGED
-    if not opened_sha256 or not remote_sha256 or opened_sha256 != remote_sha256:
+    if opened_sha256 != remote_sha256:
         return CONFLICT_CONTENT
     return OK

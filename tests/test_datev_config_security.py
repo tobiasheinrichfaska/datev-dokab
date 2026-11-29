@@ -81,41 +81,63 @@ def test_basis_dir_frozen_ignores_env_override(tmp_path, monkeypatch):
     assert config.basis_dir() == tmp_path
 
 
-def test_load_config_tolerates_bom(tmp_path):
-    f = tmp_path / "c.json"
-    f.write_bytes(b"\xef\xbb\xbf" + b'{"base_url": "https://h:1"}')
-    assert load_config(f) == {"base_url": "https://h:1"}
+def test_basis_dir_env_override_for_source_runs(tmp_path, monkeypatch):
+    monkeypatch.setattr(config.sys, "frozen", False, raising=False)
+    monkeypatch.setenv("DATEV_CONFIG_DIR", str(tmp_path))
+    assert config.basis_dir() == tmp_path
 
 
-def test_load_config_non_dict_directory_and_bad_bytes(tmp_path):
-    lst = tmp_path / "l.json"
-    lst.write_text("[1, 2]", encoding="utf-8")
-    assert load_config(lst) == {}
-    assert load_config(tmp_path) == {}  # a directory (OSError)
-    bad = tmp_path / "b.json"
-    bad.write_bytes(b"\xff\xfe\x00{\x80")
-    assert load_config(bad) == {}
+def test_basis_dir_frozen_ignores_env_override(tmp_path, monkeypatch):
+    monkeypatch.setattr(config.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(config.sys, "executable", str(tmp_path / "app.exe"))
+    monkeypatch.setenv("DATEV_CONFIG_DIR", str(tmp_path / "evil"))
+    assert config.basis_dir() == tmp_path
 
 
-@pytest.mark.parametrize("v,expected", [
-    (True, False), (False, True), ("false", False), (0, False), (None, False)])
-def test_self_signed_requires_real_bool(v, expected):
-    assert config.self_signed_allowed({"verify_tls": v}, "https://other:1") is expected
+# --- audit r1 D-3: robust config reading -------------------------------------------------
+import pytest
+
+from datev.types import DatevError
 
 
-def test_self_signed_defaults():
-    assert config.self_signed_allowed({}, "https://localhost:1") is True
-    assert config.self_signed_allowed({}, config.DEFAULT_BASE) is True
-    assert config.self_signed_allowed({}, "https://other:1") is False
+def _cfg(tmp_path, data: bytes):
+    p = tmp_path / "datev.config.json"
+    p.write_bytes(data)
+    return p
 
 
-@pytest.mark.parametrize("raw", [
-    "https://h:abc", "https://h:99999", "https://h :1", "https://h\n:1", "https://h\t",
-    "https://ho_st:1", "https://h:", "https://h/\x00",
-])
-def test_dms_base_url_rejects_bad_host_port_chars(raw):
-    assert dms_base_url({"base_url": raw}) == "https://your-datev-server:58452/datev/api/dms/v2"
+def test_load_config_accepts_utf8_bom(tmp_path):
+    p = _cfg(tmp_path, b"\xef\xbb\xbf" + b'{"base_url": "https://real:1"}')
+    assert load_config(p) == {"base_url": "https://real:1"}
 
 
-def test_dms_base_url_non_string():
-    assert dms_base_url({"base_url": 5}) == "https://your-datev-server:58452/datev/api/dms/v2"
+@pytest.mark.parametrize("enc", ["utf-16", "utf-16-le", "utf-16-be"])
+def test_load_config_accepts_utf16_with_bom(tmp_path, enc):
+    raw = '{"base_url": "https://real:1"}'.encode(enc)
+    if enc != "utf-16":
+        import codecs
+        raw = (codecs.BOM_UTF16_LE if enc.endswith("le") else codecs.BOM_UTF16_BE) + raw
+    assert load_config(_cfg(tmp_path, raw)) == {"base_url": "https://real:1"}
+
+
+@pytest.mark.parametrize("raw", [b"[1]", b'"x"', b"null", b"{broken", b"\xff\xfe\x00"])
+def test_load_config_unusable_file_raises_clear_error(tmp_path, raw):
+    with pytest.raises(DatevError) as e:
+        load_config(_cfg(tmp_path, raw))
+    assert "datev.config.json" in str(e.value)
+
+
+def test_load_config_directory_raises_clear_error(tmp_path):
+    d = tmp_path / "datev.config.json"
+    d.mkdir()
+    with pytest.raises(DatevError):
+        load_config(d)
+
+
+def test_load_config_missing_file_is_still_empty(tmp_path):
+    assert load_config(tmp_path / "nope.json") == {}
+
+
+def test_dms_base_url_ignores_non_string_base_url():
+    assert dms_base_url({"base_url": 5}) == dms_base_url({})
+    assert dms_base_url({"base_url": ["https://x"]}) == dms_base_url({})

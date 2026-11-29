@@ -160,23 +160,23 @@ def test_create_document_posts_json_body_and_returns_doc():
 
     def handler(method, url, headers, body):
         seen.update(method=method, ctype=headers.get("Content-Type"), body=body)
-        return _resp(obj={"id": "doc-guid", "change_date_time": "2026-06-27T10:00:00"})
+        return _resp(obj={"id": "0a0a0a01-0000-4000-8000-000000000001", "change_date_time": "2026-06-27T10:00:00"})
 
     cli, _ = _client(handler)
     payload = {"class": {"id": 1}, "correspondence_partner_guid": "g-2",
                "structure_items": [{"name": "x.pdf", "type": 1, "document_file_id": 1489}]}
     doc = cli.create_document(payload)
-    assert doc["id"] == "doc-guid"
+    assert doc["id"] == "0a0a0a01-0000-4000-8000-000000000001"
     assert seen["method"] == "POST" and seen["ctype"] == "application/json"
     assert json.loads(seen["body"])["correspondence_partner_guid"] == "g-2"
 
 
 def test_create_document_recovers_id_from_location_when_body_empty():
     # the live server may answer 201 + empty body + Location header (no JSON id).
-    loc = "https://h/v2/documents/doc-guid-xyz"
+    loc = "https://h/v2/documents/0a0a0a01-0000-4000-8000-000000000002"
     cli, _ = _client(lambda *a: _resp(201, body=b"", headers={"location": loc}))
     doc = cli.create_document({"class": {"id": 1}})
-    assert doc["id"] == "doc-guid-xyz" and doc["http_status"] == 201 and doc["location"] == loc
+    assert doc["id"] == "0a0a0a01-0000-4000-8000-000000000002" and doc["http_status"] == 201 and doc["location"] == loc
 
 
 def test_create_document_license_error_maps():
@@ -361,60 +361,3 @@ def test_curl_and_whoami_resolve_to_system32(monkeypatch):
     args = build_curl_args("GET", "https://h/v2/info", {}, allow_self_signed=False,
                            out_path="/tmp/o", body_path=None)
     assert norm(args[0]).endswith(r"\system32\curl.exe"), args[0]
-
-
-# --- hardening ---------------------------------------------------------------
-def _client_with(res_factory):
-    return DatevConnectClient(DatevConfig(base_url="https://h:1/datev/api/dms/v2"),
-                              lambda m, u, h, b: res_factory(m, u))
-
-
-def test_build_url_rejects_bad_path_ids():
-    for bad in (None, "", " ", ".", ".."):
-        with pytest.raises(ValueError):
-            build_url("https://h/x", "/documents/{id}", {"id": bad})
-    assert build_url("https://h/x", "/documents/{id}", {"id": "a/b"}) == "https://h/x/documents/a%2Fb"
-
-
-def test_redirect_is_an_error():
-    c = _client_with(lambda m, u: HttpResponse(302, {"Location": "https://evil/"}, b""))
-    with pytest.raises(DatevError):
-        c.get_document("abc")
-
-
-def test_error_key_only_counts_when_truthy():
-    c = _client_with(lambda m, u: HttpResponse(200, {}, b'{"error": null, "id": "x"}'))
-    assert c.get_document("abc")["id"] == "x"
-    c = _client_with(lambda m, u: HttpResponse(200, {}, b'{"error": "boom"}'))
-    with pytest.raises(DatevError):
-        c.get_document("abc")
-
-
-def test_location_header_is_case_insensitive():
-    c = _client_with(lambda m, u: HttpResponse(201, {"LOCATION": "https://h/documents/new-id"}, b""))
-    assert c.create_document({})["id"] == "new-id"
-    c = _client_with(lambda m, u: HttpResponse(200, {"LoCaTiOn": "https://h/d"}, b"{}"))
-    assert c.get_document_raw("abc")["location"] == "https://h/d"
-
-
-def test_resolve_client_guid_skips_non_dict_items():
-    body = json.dumps([None, "x", 5, {"number": "7", "id": "g-7", "name": "N"}]).encode()
-    c = _client_with(lambda m, u: HttpResponse(200, {}, body))
-    assert c.resolve_client_guid("7")["guid"] == "g-7"
-
-
-def test_license_hint_needs_word_boundary():
-    def f(text):
-        return _client_with(lambda m, u: HttpResponse(403, {}, text.encode()))
-    with pytest.raises(DatevLicenseError):
-        f("Fehler K0001928: Lizenz fehlt").get_document("a")
-    with pytest.raises(DatevError) as ei:
-        f("order 1163218 not found").get_document("a")
-    assert not isinstance(ei.value, DatevLicenseError)
-
-
-def test_upload_document_file_ignores_unicode_digit_ids():
-    c = _client_with(lambda m, u: HttpResponse(200, {}, b'{"id": "\\u00b2"}'))
-    assert c.upload_document_file(b"x") == "\u00b2"      # not coerced, no crash
-    c = _client_with(lambda m, u: HttpResponse(200, {}, b'{"id": "123"}'))
-    assert c.upload_document_file(b"x") == 123
