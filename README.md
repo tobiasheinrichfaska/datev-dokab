@@ -103,7 +103,8 @@ for a known creation (the server answered 2xx).
 `{"ok": False, "maybe_created": True, "file_id": ..., "error": "... möglicherweise angelegt – in DATEV
 prüfen ..."}` (the client raises `DatevMaybeCreated`). The document may exist: check in DATEV before
 filing again; there is no automatic retry. 4xx/3xx/401/license answers are plain `DatevError`s (nothing
-was created). A document id is accepted only as a GUID (body or `Location`), else the filing is
+was created); a 5xx counts as a licence answer only with DATEV's recorded text ("No License found ... K0001928"), any other 5xx
+(even one mentioning "license") stays an unknown outcome. Licence hints match whole words only. A document id is accepted only as a GUID (body or `Location`), else the filing is
 "created, unlinked". An `error`/`error_description` is an error envelope only when truthy
 (`"error": null` is not), and a valid `id` wins. DATEV ids must be integers in 1..2**63-1, with one
 exception: `folder_id` / `register_id` also accept `0` (no spec or live answer says either way, the docs

@@ -212,7 +212,14 @@ def test_4xx_3xx_on_create_is_a_plain_error(status, body):
 def test_401_and_license_on_create_are_plain_errors():
     with pytest.raises(DatevAuthError):
         _client(401).create_document({})
-    with pytest.raises(DatevLicenseError):
+    # the RECORDED DATEV licence text is an answer: a plain (non-maybe_created) error, whatever the status
+    rec = b'{"error":"x","error_description":"No License found for component K0001928 ... product 63218"}'
+    for status in (200, 403, 500):
+        with pytest.raises(DatevLicenseError) as ei:
+            _client(status, rec).create_document({})
+        assert not isinstance(ei.value, DatevMaybeCreated)
+    # round 9: any OTHER 5xx text (even with "Lizenz") is an unknown outcome, not a licence refusal
+    with pytest.raises(DatevMaybeCreated):
         _client(500, b'{"error_description":"Lizenz fehlt"}').create_document({})
 
 

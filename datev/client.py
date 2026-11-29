@@ -15,7 +15,8 @@ from .types import (DatevAuthError, DatevError, DatevLicenseError, DatevMaybeCre
                     DatevNotSent, DatevUnparseableResponse)
 from .writeback import _GUID_RE
 
-_LICENSE_HINTS = ("lizenz", "license", "k0001928", "63218")
+_LICENSE_STRONG = re.compile(r"\bk0001928\b|\bno licen[sc]e found\b", re.IGNORECASE)
+_LICENSE_RE = re.compile(r"\b(?:lizenz\w*|licen[sc]e\w*|k0001928|63218)\b", re.IGNORECASE)
 
 
 def _text(b):
@@ -69,7 +70,11 @@ def _error_from_body(text, status, name):
         pass
     if not isinstance(desc, str):      # a hostile/odd server may send a dict/int here
         desc = str(desc)
-    licensed = any(h in (desc or "").lower() for h in _LICENSE_HINTS)
+    # Below 500 (2xx envelope / 4xx = an ANSWER) any whole-word hint classifies. A 5xx is "outcome
+    # unknown" (maybe_created / maybe_written) and counts as a licence refusal ONLY for the recorded
+    # DATEV phrase ("No License found for component K0001928 ..."), never for an incidental word/id.
+    strong_only = isinstance(status, int) and status >= 500
+    licensed = bool((_LICENSE_STRONG if strong_only else _LICENSE_RE).search(desc or ""))
     if len(desc) > _MAX_ERROR_TEXT:    # a 200 KB error page must not travel into UI/host messages
         desc = desc[:_MAX_ERROR_TEXT] + "…"
     if licensed:

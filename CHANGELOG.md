@@ -40,6 +40,12 @@ The `pyproject.toml` version is bumped together with the release tag.
 - `inapp`: type guards for the checkout user / SID, `my_dms_id` only when SID-matched; a created but
   unlinked filing is reported as non-retryable (`ok: False`).
 
+### Fixed (audit round 9)
+- Licence classification (R9-1): hints are whole words (`9063218` / `163218` no longer match). Below 500 (2xx
+  envelope, 4xx: an answer) any hint classifies as `DatevLicenseError`; a 5xx is an unknown outcome and counts as
+  a licence refusal only for the recorded phrase (`K0001928` / `No License found`), so any other 5xx stays a
+  plain `DatevError` (`create_document` -> `maybe_created`, `PUT` -> `maybe_written`).
+
 ### Fixed (audit round 8)
 - Create inputs are validated before any network call: `description` / `structure_name` must be non-empty
   strings, `pdf_bytes` non-empty bytes-like, the payload's `file_id` a valid id; a month without a year is a
