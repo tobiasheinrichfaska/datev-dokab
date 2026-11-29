@@ -181,6 +181,18 @@ def validate_base_url(raw):
     if any(c.isspace() or unicodedata.category(c) in ("Cc", "Cf", "Zs", "Zl", "Zp")
            for c in raw):
         raise DatevError("Ungültige DATEV-Adresse: enthält Leer-/unsichtbare Zeichen.")
+    if "@" in unicodedata.normalize("NFKC", raw):
+        # (R15-F1) userinfo is forbidden and no hostname contains an '@': refuse it ANYWHERE in the raw value.
+        # urlparse only sees an '@' inside the netloc, so 'https://hunter2#@host' (a password, then '#', '/' or
+        # '?') used to be accepted as host 'hunter2'. NFKC also catches the lookalikes (U+FF20, U+FE6B).
+        # Naming the host is only safe when urlparse itself saw the userinfo (the '@' lies in the netloc); for an '@'
+        # after '/', '?' or '#' (or a lookalike) whatever looks like the host may be the password: placeholder.
+        try:
+            seen_by_urlparse = "@" in urlparse(raw).netloc
+        except ValueError:
+            seen_by_urlparse = False
+        hint = _url_hint(raw) if seen_by_urlparse else "<Zugangsdaten entfernt>"
+        raise DatevError(f"Ungültige DATEV-Adresse {hint}: nur https ohne Zugangsdaten erlaubt.")
     if any(c in raw for c in "%\\;"):
         raise DatevError("Ungültige DATEV-Adresse: enthält %, Backslash oder Semikolon.")
     unreadable = False

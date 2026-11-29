@@ -51,10 +51,14 @@ def test_an_odd_userinfo_never_reaches_the_hint(url):
     assert "sup3r" not in text and SECRET not in text and "@" not in text
 
 
-def test_the_hint_still_names_the_host_after_the_last_at():
+def test_the_hint_names_the_host_after_the_last_at_only_when_urlparse_saw_the_userinfo():
+    with pytest.raises(DatevError) as ei:
+        validate_base_url(f"https://u:Super@host.example/{SECRET}")      # '@' inside the netloc: the host is named
+    assert "host.example" in str(ei.value)
+    # R15-F1: an '@' after '/', '?' or '#' cannot be told from a password / query text: placeholder, no host
     with pytest.raises(DatevError) as ei:
         validate_base_url(f"https://u:Super/{SECRET}@host.example")
-    assert "host.example" in str(ei.value)
+    assert "host.example" not in str(ei.value) and "<Zugangsdaten entfernt>" in str(ei.value)
 
 
 def test_property_a_secret_over_a_hostile_alphabet_never_appears():
