@@ -40,6 +40,22 @@ The `pyproject.toml` version is bumped together with the release tag.
 - `inapp`: type guards for the checkout user / SID, `my_dms_id` only when SID-matched; a created but
   unlinked filing is reported as non-retryable (`ok: False`).
 
+### Fixed (audit round 10)
+- curl transport (R10-1): with `--negotiate` curl sends an unauthenticated probe (401) first and `-w %{http_code}`
+  keeps that status when the authenticated second leg then stalls or resets. A `POST`/`PUT` that ended with an
+  abnormal curl exit and status 401/407 is now a plain `DatevError` ("maybe sent"), so `create_document` ->
+  `DatevMaybeCreated` and `writeback` -> `maybe_written` instead of "the server said no" (`DatevAuthError`, which
+  allowed a duplicate filing). Every other status with an abnormal exit stays a response; a clean exit with 401 is
+  still `DatevAuthError`. (Shown with Basic multi-leg auth; real Negotiate could not be run without a KDC.)
+- `writeback` (R10-3) builds and type-checks the backup path before creating the directory: an unusable
+  `backup_dir` (e.g. `bytes`) leaves no stray directory behind.
+- `capture_provenance` (R10-5): only `-?[0-9]{1,19}` reaches `int()`; `"--5"` or a 5000-digit server file id no
+  longer takes the exception path with a misleading "resolve failed" traceback.
+- Tests (R10-2): the temp-file leftover checks use a private temp dir instead of the shared system one (they
+  failed when another process created `datevprobe_*` files). Tests (R10-4): 19 more mutation survivors of the
+  round-10 run are pinned (one assertion each, incl. the `https://user@h` userinfo refusal); 10 equivalent ones
+  are justified in `tests/test_datev_r10_mutation_gaps.py`. 1079 tests (1001 before round 10).
+
 ### Fixed (audit round 9)
 - Licence classification (R9-1): hints are whole words (`9063218` / `163218` no longer match). Below 500 (2xx
   envelope, 4xx: an answer) any hint classifies as `DatevLicenseError`; a 5xx is an unknown outcome and counts as
@@ -51,6 +67,7 @@ The `pyproject.toml` version is bumped together with the release tag.
 - `_checked_date` (R9-3) checks the clock explicitly (hour <= 23, minute/second <= 59), so `T24:00:00` is refused
   on every interpreter (3.14's `fromisoformat` accepts it). `capture_provenance` (R9-4) accepts the server's
   `document_file_id` only in 1..2**63-1; otherwise the path id stays and a warning is logged.
+- Tests: 15 more mutation survivors of the round-9 run are pinned (one assertion each).
 
 ### Fixed (audit round 8)
 - Create inputs are validated before any network call: `description` / `structure_name` must be non-empty
