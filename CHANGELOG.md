@@ -40,6 +40,28 @@ The `pyproject.toml` version is bumped together with the release tag.
 - `inapp`: type guards for the checkout user / SID, `my_dms_id` only when SID-matched; a created but
   unlinked filing is reported as non-retryable (`ok: False`).
 
+### Fixed (audit round 14)
+- Credentials in errors (R14-1): a password containing `@` followed by `/`, `?` or `#` left the `@` INSIDE
+  `urlparse`'s netloc, so the text between the two `@` was shown as the host (`https://user:abc@MIDDLESECRET/x@host`
+  showed `MIDDLESECRET`). Whenever the raw value contains an `@`, the hint now takes the host ONLY from the text
+  after the LAST `@` (cut at the first `/`, `?`, `#`, port dropped) and only if it is a valid hostname, else the fixed
+  placeholder `<Zugangsdaten entfernt>`; the scheme is shown only when it is `https`/`http`/`ftp`/`ftps`. The
+  property test now checks every 4-character window and every alphanumeric run of random secrets over a hostile
+  alphabet at random positions of the userinfo, not only two sentinels at the ends. (A secret that is itself the text
+  after the last `@`, i.e. a value with no real userinfo, cannot be told apart from a host and is shown.)
+- `urlparse` errors (R14-2): `urlparse` raises a `ValueError` carrying the whole netloc incl. `user:password@`
+  (e.g. for a `\u2100` in the netloc). `self_signed_allowed`, `master_data_base_url`, `iam_base_url` (so
+  `DatevConnectClient.__init__`) now parse through one helper that raises a `DatevError` with a fixed text OUTSIDE the
+  `except` block (no `__cause__` / `__context__`). This replaces the round-13 "known, not changed" note.
+- Tests (R14-3): the 13 real survivors of the round-14 mutation run (170 fresh AST mutants, 29 survived) are pinned,
+  one test each, every one shown to kill its mutation in a copy (`tests/test_datev_r14_mutation_gaps.py`: server
+  `document_file_id` 1, `_same_id` whitespace, header dump without a status line, BOM / whitespace-only create answer,
+  swallowed `os.remove` error, `get_document_raw` Accept header, `whoami` arguments, header key padding, the German
+  validation labels and the unknown-Mandant message); the 16 equivalent survivors are justified in that file's
+  docstring. 1372 tests (1338 before round 14).
+- Info: round 13 consisted of 4 commits (0270eee, 028ba15, 60a1b3c, d116913). Commits c16bad6 and 6032ba9 are red
+  only under `-W error` (test-code warnings fixed later; CI has used `-W error` since round 6).
+
 ### Fixed (audit round 13)
 - Bounded hint (R13-1): the `scheme://host` hint of a rejected `base_url` cuts scheme and host at 60 characters
   (with an ellipsis), so a 100k-character host no longer produces a 100k-character message.
