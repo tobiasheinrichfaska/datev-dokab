@@ -82,8 +82,10 @@ def load_config(path=None):
 
 def is_loopback(base_url):
     """True for localhost/127.0.0.1/::1 — where DATEVconnect's self-signed cert is expected."""
+    if not isinstance(base_url, str):
+        return False
     try:
-        host = (urlparse(base_url or "").hostname or "").strip("[]")
+        host = (urlparse(base_url).hostname or "").strip("[]")
         return host in ("localhost", "127.0.0.1", "::1")
     except ValueError:
         return False
@@ -180,5 +182,5 @@ def self_signed_allowed(cfg, base_url):
         return not v
     if is_loopback(base_url):
         return True
-    host = (urlparse(base_url or "").hostname or "").lower()
+    host = (urlparse(base_url).hostname or "").lower() if isinstance(base_url, str) else ""
     return host == DEFAULT_HOST.split(":")[0].lower()

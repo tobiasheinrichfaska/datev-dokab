@@ -375,7 +375,9 @@ class DatevService:
                 validate_base_url(override)          # DatevError, never urlparse's ValueError
                 base = dms_base_url({"base_url": override})
             else:
-                if file_cfg.get("base_url"):
+                # ``null`` / absent = not configured; any other value (false, 0, "", [] ...) is an
+                # unusable one and must fail loudly, never fall back silently (R11-3)
+                if file_cfg.get("base_url") is not None:
                     validate_base_url(file_cfg["base_url"])
                 base = dms_base_url(file_cfg)  # honour the file's base_url (else default)
             allow_self_signed = self_signed_allowed(file_cfg, base)
@@ -463,6 +465,8 @@ class DatevService:
         Returns ``{ok, verdict, ...}``; any non-ok verdict means: do a filesystem save instead."""
         if not edited_bytes:       # never overwrite a DATEV document with an empty file
             return {"ok": False, "verdict": "error", "error": "Keine Daten zum Zurückschreiben."}
+        if not isinstance(provenance, dict) or not isinstance(baseline, dict):
+            return {"ok": False, "verdict": "error", "error": "Ungültige Herkunftsdaten."}   # R11-5
         doc_guid = provenance.get("doc_guid")
         file_id = provenance.get("file_id")
         sid = provenance.get("structure_item_id")
