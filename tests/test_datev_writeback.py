@@ -99,3 +99,39 @@ def test_foreign_checkout_precedes_but_content_guards_still_apply():
     # … and with NO foreign checkout the change/content guards still catch a real concurrent change
     assert decide_save_back(**{**BASE, "remote_change_dt": "later"}) == CONFLICT_CHANGED
     assert decide_save_back(**{**BASE, "remote_sha256": "other"}) == CONFLICT_CONTENT
+
+
+# --- fail-closed hardening ---------------------------------------------------
+def _args(**kw):
+    base = dict(user_confirmed=True, checked_out_by_other_now=False,
+                open_change_dt="t1", remote_change_dt="t1",
+                opened_sha256="h", remote_sha256="h")
+    base.update(kw)
+    return base
+
+
+def test_decide_ok_baseline():
+    assert decide_save_back(**_args()) == OK
+
+
+def test_decide_missing_change_dt_is_conflict():
+    for o, r in [(None, None), ("", ""), ("t1", None), (None, "t1")]:
+        assert decide_save_back(**_args(open_change_dt=o, remote_change_dt=r)) == CONFLICT_CHANGED
+
+
+def test_decide_missing_hash_is_conflict_content():
+    for o, r in [(None, None), ("", ""), ("h", None), (None, "h")]:
+        assert decide_save_back(**_args(opened_sha256=o, remote_sha256=r)) == CONFLICT_CONTENT
+
+
+def test_decide_requires_strict_booleans():
+    assert decide_save_back(**_args(user_confirmed=1)) == DECLINED
+    assert decide_save_back(**_args(user_confirmed="yes")) == DECLINED
+    assert decide_save_back(**_args(checked_out_by_other_now=None)) == LOCKED
+    assert decide_save_back(**_args(checked_out_by_other_now=0)) == LOCKED
+
+
+def test_valid_provenance_rejects_trailing_newline():
+    assert not valid_provenance({"doc_guid": GUID + "\n", "file_id": 1})
+    assert not valid_provenance({"doc_guid": GUID, "file_id": 1, "structure_item_id": "12\n"})
+    assert not valid_provenance({"doc_guid": GUID, "file_id": 1, "structure_item_id": "\u00b2"})

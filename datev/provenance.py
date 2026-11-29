@@ -17,6 +17,20 @@ _GUID_RE = re.compile(
     r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
 
+_ASCII_DIGITS_RE = re.compile(r"[0-9]+")
+
+
+def normalize_id(value):
+    """Canonical form of a DATEV numeric id for comparisons: a real int stays an int, an ASCII
+    numeric string (``'9085416'``) becomes an int, anything else (None, bool, non-numeric,
+    unicode digits such as '²') is returned unchanged so it can never equal a real id."""
+    if isinstance(value, str):
+        s = value.strip()
+        if _ASCII_DIGITS_RE.fullmatch(s):
+            return int(s)
+    return value
+
+
 def parse_checkout_path(path):
     """EXACT provenance: DATEV materializes a checked-out document under
     ``…\\<document-guid>\\<document-file-id>``. Pull the source document GUID +
@@ -40,7 +54,7 @@ def parse_checkout_path(path):
         if gi < 0 or not _GUID_RE.fullmatch(parts[gi]):
             continue
         stem = os.path.splitext(parts[gi + 1])[0]
-        if stem.isdigit():
+        if _ASCII_DIGITS_RE.fullmatch(stem):
             return {"doc_guid": parts[gi], "file_id": int(stem)}
     return {}
 
@@ -74,7 +88,7 @@ def match_entries(entries, size=None, title=None, name=None):
     one = confident provenance; several = ambiguous (need another component)."""
     out = []
     for e in entries:
-        if size is not None and e.get("size") != size:
+        if size is not None and normalize_id(e.get("size")) != normalize_id(size):
             continue
         if title is not None and (e.get("desc") or "") != title:
             continue
