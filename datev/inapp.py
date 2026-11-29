@@ -435,9 +435,8 @@ class DatevService:
             if chosen:
                 prov["structure_item_id"] = chosen["id"]
                 dfid = chosen.get("document_file_id")
-                if (isinstance(dfid, str) and dfid.isascii()
-                        and dfid.strip().lstrip("-").isdigit()):
-                    dfid = int(dfid)
+                if isinstance(dfid, str) and re.fullmatch(r"-?[0-9]{1,19}", dfid.strip()):
+                    dfid = int(dfid)       # (bounded: "--5" / a 5000-digit string never reach int(): R10-5)
                 if isinstance(dfid, int) and not isinstance(dfid, bool):
                     if 1 <= dfid <= MAX_ID:
                         prov["file_id"] = dfid  # the REAL server file id (path number may be a working copy)
