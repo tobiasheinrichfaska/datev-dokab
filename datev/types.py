@@ -80,6 +80,9 @@ def shown(value, limit: int = 40) -> str:
         text = str(value)[:limit]
     except Exception:
         kind = type(value).__name__
-        bits = value.bit_length() if isinstance(value, int) else None
+        try:
+            bits = int.bit_length(value) if isinstance(value, int) else None
+        except Exception:
+            bits = None
         text = f"<{kind} with {bits} bits>" if bits is not None else f"<{kind}>"
     return repr(text)

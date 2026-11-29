@@ -99,6 +99,20 @@ def resolve_auth_mode(cfg):
     return "basic" if (cfg or {}).get("user") else "sso"
 
 
+def _url_hint(raw):
+    """What of a rejected base_url may appear in an error message or a log (R12-1): ``scheme://host``
+    and nothing else. Never the userinfo (``user:password@``), the path, the query, or urlparse's own
+    text (a ``user:pw/x@host`` value leaves part of the password in the "port" it complains about)."""
+    try:
+        p = urlparse(raw)
+        host = p.hostname
+    except ValueError:
+        return "<Adresse nicht lesbar>"
+    if not host:
+        return "<kein Host>"
+    return f"{p.scheme}://{host}"
+
+
 def validate_base_url(raw):
     """The ONE base_url policy (config file value AND settings override): a string, no control
     characters (NUL, newline, DEL), plain https with a real host and a valid port, no ``user:pw@``.
@@ -112,27 +126,30 @@ def validate_base_url(raw):
         raise DatevError("Ungültige DATEV-Adresse: enthält Leer-/unsichtbare Zeichen.")
     if any(c in raw for c in "%\\;"):
         raise DatevError("Ungültige DATEV-Adresse: enthält %, Backslash oder Semikolon.")
+    unreadable = False
     try:
         p = urlparse(raw)
         host = p.hostname
         p.port                           # raises ValueError on a bad/out-of-range port
-    except ValueError as e:
-        raise DatevError(f"Ungültige DATEV-Adresse {raw[:60]!r}: {e}") from e
+    except ValueError:
+        unreadable = True                # raised OUTSIDE the except block: no __context__ carries urlparse's text
+    if unreadable:
+        raise DatevError(f"Ungültige DATEV-Adresse {_url_hint(raw)}: Host oder Port nicht lesbar.")
     if p.scheme != "https" or not host or "@" in p.netloc:
-        raise DatevError(f"Ungültige DATEV-Adresse {raw[:60]!r}: nur https ohne Zugangsdaten erlaubt.")
+        raise DatevError(f"Ungültige DATEV-Adresse {_url_hint(raw)}: nur https ohne Zugangsdaten erlaubt.")
     hostport = p.netloc
     tail = hostport[hostport.find("]") + 1:] if hostport.startswith("[") else hostport
     if ":" in tail:
         # a port is present ("h:" / "h:0"): it must be a real one, 1..65535
         if p.port is None or not 1 <= p.port <= 65535:
-            raise DatevError(f"Ungültige DATEV-Adresse {raw[:60]!r}: ungültiger Port.")
+            raise DatevError(f"Ungültige DATEV-Adresse {_url_hint(raw)}: ungültiger Port.")
     if not p.netloc.rsplit("@", 1)[-1].startswith("["):     # IPv6 literal: urlparse validated it
         if host.endswith("."):                   # a fully-qualified name: ONE trailing dot is fine
             host = host[:-1]
         for label in host.split("."):
             if (not label or label.startswith("-")
                     or not all(c.isalnum() or c in "-_" for c in label)):
-                raise DatevError(f"Ungültige DATEV-Adresse {raw[:60]!r}: ungültiger Hostname.")
+                raise DatevError(f"Ungültige DATEV-Adresse {_url_hint(raw)}: ungültiger Hostname.")
     return f"{p.scheme}://{p.netloc}"
 
 
