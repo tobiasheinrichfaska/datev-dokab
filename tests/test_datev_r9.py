@@ -70,8 +70,9 @@ def _http_error(code, reader):
     return urllib.error.HTTPError("https://h/x", code, "m", {"X-A": "b"}, Body())
 
 
-@pytest.mark.parametrize("exc", [lambda: http.client.IncompleteRead(b"par", 100), lambda: OSError("reset")])
-def test_error_status_with_unreadable_body_keeps_the_status(monkeypatch, exc):
+@pytest.mark.parametrize("exc,kept", [(lambda: http.client.IncompleteRead(b"par", 100), b"par"),
+                                      (lambda: OSError("reset"), b"")])
+def test_error_status_with_unreadable_body_keeps_the_status(monkeypatch, exc, kept):
     def reader():
         raise exc()
 
@@ -82,7 +83,7 @@ def test_error_status_with_unreadable_body_keeps_the_status(monkeypatch, exc):
     monkeypatch.setattr(transport, "with_get_retry",
                         functools.partial(transport.with_get_retry, sleep=lambda d: None))
     res = transport.make_urllib_transport()("PUT", "https://h:1/x", {}, b"x")
-    assert res.status == 500 and res.body in (b"par", b"")
+    assert res.status == 500 and res.body == kept   # R10-4 [38]: the partial body is kept
 
 
 
