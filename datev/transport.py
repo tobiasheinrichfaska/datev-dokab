@@ -279,9 +279,13 @@ def make_curl_sso_transport(allow_self_signed=False, timeout=40, curl=None):
                 if rc in CURL_NOT_SENT or _never_sent(rc, appconnect, size_upload):
                     raise DatevNotSent(msg)    # never left: safe to retry / not "maybe created"
                 raise DatevError(msg)
-            if rc not in (0, None) and method.upper() in ("GET", "HEAD"):
+            if rc not in (0, None) and (method.upper() in ("GET", "HEAD") or status in (401, 407)):
                 # a read that ended abnormally (e.g. 18 partial file) must not look complete;
                 # DatevError (not NotSent) so with_get_retry heals it with its single retry.
+                # A 401/407 with an abnormal exit on a write is (R10-1) the Negotiate PROBE status curl
+                # keeps from an earlier leg while the authenticated request stalled/reset: it may have
+                # been applied, so it is "maybe sent" (-> maybe_created / maybe_written), never a
+                # DatevAuthError "the server said no". Any other status (2xx/3xx/4xx/5xx) is a final answer.
                 raise DatevError(f"unvollständige Antwort (curl {rc})")
             return HttpResponse(status, resp_headers, data)
         finally:
