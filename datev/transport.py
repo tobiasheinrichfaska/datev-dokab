@@ -26,6 +26,12 @@ from .types import DatevError, DatevNotSent, HttpResponse
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
+class _Refused(DatevNotSent):
+    """A DETERMINISTIC pre-flight refusal (R17-3): the request itself is invalid (bad URL / method / header), so
+    nothing was sent and sending it again can only fail the same way. ``with_get_retry`` never retries it, unlike
+    a transient ``DatevNotSent`` (curl could not connect), which it still retries once."""
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     """Never follow a redirect: urllib would re-send the Authorization header to the redirect
     target (another origin, or plain http). The 3xx is returned to the client as a response."""
@@ -43,7 +49,13 @@ def make_urllib_transport(allow_self_signed=False, timeout=30):
     opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx), _NoRedirect)
 
     def transport(method, url, headers, body=None):
-        req = urllib.request.Request(url, data=body, method=method, headers=headers or {})
+        bad = False
+        try:
+            req = urllib.request.Request(url, data=body, method=method, headers=headers or {})
+        except ValueError:                 # (R17-1) validated already; never echo the value
+            bad = True
+        if bad:                            # raised OUTSIDE the except block: no __context__ with the URL text
+            _refuse("Adresse")
         try:
             with opener.open(req, timeout=timeout) as resp:
                 # lower-case keys, like the curl transport (the client looks up "location")
@@ -63,19 +75,26 @@ def make_urllib_transport(allow_self_signed=False, timeout=30):
             finally:
                 e.close()      # an unclosed HTTPError is a ResourceWarning (its body is a temp file)
             return HttpResponse(e.code, headers_out, body_bytes or b"")
+        except (http.client.InvalidURL, UnicodeEncodeError):
+            # (R17-1) http.client validates the request target / encodes the request line and the header values BEFORE it
+            # connects (putrequest / putheader), so these two can only mean "nothing was sent". Every other
+            # HTTPException / ValueError may come from the response phase and keeps its maybe-sent meaning.
+            bad = True
         except (http.client.HTTPException, ssl.SSLError) as e:
             # BadStatusLine / IncompleteRead are HTTPException (NOT OSError), so they escaped both
             # with_get_retry and create_document's DatevError handling; a DatevError is retried (GET/HEAD)
             # and a failed POST /documents becomes DatevMaybeCreated.
             raise DatevError(f"Transportfehler: {type(e).__name__}") from e
+        _refuse("Adresse")                 # only reached with ``bad`` set by the pre-connect errors above
 
     retrying = with_get_retry(transport)
 
     def checked(method, url, headers, body=None):
         # (R16-I3) urllib's default opener also reads file:// (a local file), ftp:// and data:. Only http(s) is a DATEV
         # transport; refuse the rest before any I/O and outside the GET retry. (http stays: the probe uses loopback.)
-        if not isinstance(url, str) or not url.lower().startswith(("http://", "https://")):
-            raise DatevNotSent("Anfrage nicht gesendet: ungültige Adresse (nur http:// oder https://).")
+        # (R17-1) the same pre-flight checks as the curl transport, plus what http.client would only reject later
+        # (non-ASCII URL, a header value outside latin-1) or not at all (NUL in a header value was SENT).
+        _validate_request(method, url, headers, urllib_mode=True)
         return retrying(method, url, headers, body)
 
     return checked
@@ -128,7 +147,40 @@ _BAD_PATH = re.compile(r"[\x00\r\n]")                            # NUL / CR / LF
 
 def _refuse(what):
     # (R16-1) nothing of the refused value is echoed
-    raise DatevNotSent(f"Anfrage nicht gesendet: ungültiger {what}.")
+    raise _Refused(f"Anfrage nicht gesendet: ungültiger {what}.")
+
+
+def _validate_request(method, url, headers, *, urllib_mode):
+    """Pure pre-flight check shared by both transports: raises ``_Refused`` (a ``DatevNotSent``, nothing echoed) before any
+    I/O. (R15-F2) untrusted text must never become a curl OPTION or an '@file' read: the URL must be https:// (a leading
+    '-' / '@' can't pass) and goes after ``--url``; a header NAME is a token (curl reads ``-H @file``). (R16-1) A CR/LF in
+    a header VALUE or the METHOD makes the client send extra headers / split the request line, a NUL makes Popen raise a
+    raw ValueError. (R17-1) The urllib transport (probe only: http or https) gets the same checks plus ASCII-only URLs
+    and latin-1 header values, which is all http.client can encode; curl percent-encodes a non-ASCII URL itself."""
+    if urllib_mode:
+        scheme_ok = isinstance(url, str) and url.lower().startswith(("http://", "https://"))
+    else:
+        scheme_ok = isinstance(url, str) and url.startswith("https://")
+    if not scheme_ok or _BAD_URL.search(url):
+        raise _Refused("Anfrage nicht gesendet: ungültige Adresse (nur "
+                       + ("http:// oder https://" if urllib_mode else "https://") + ").")
+    if urllib_mode and not url.isascii():
+        _refuse("Adresse")
+    if not isinstance(method, str) or not _METHOD.fullmatch(method):
+        _refuse("Methodenname")
+    for key, value in (headers or {}).items():
+        if not isinstance(key, str) or not _HEADER_NAME.fullmatch(key):
+            raise _Refused("Anfrage nicht gesendet: ungültiger Header-Name.")
+        if not isinstance(value, str) or _BAD_VALUE.search(value) or (urllib_mode and not _latin1(value)):
+            _refuse("Header-Wert")
+
+
+def _latin1(text):
+    try:
+        text.encode("latin-1")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def _num(token):
@@ -163,20 +215,7 @@ def build_curl_args(method, url, headers, allow_self_signed, out_path, body_path
     Negotiate sends an unauthenticated probe first and must **replay** the body on the
     authenticated retry — a streamed stdin body can't be rewound, so a POST/PUT would stall.
     We never forward an Authorization header — SSO does the auth."""
-    # (R15-F2) untrusted text must never become a curl OPTION or an '@file' read: the URL must be https:// (a leading
-    # '-' / '@' can't pass) and goes after ``--url``; a header NAME is a token (curl reads ``-H @file``). Nothing of the
-    # refused value is echoed.
-    if not isinstance(url, str) or not url.startswith("https://") or _BAD_URL.search(url):
-        raise DatevNotSent("Anfrage nicht gesendet: ungültige Adresse (nur https://).")
-    # (R16-1) every other argv element built from a caller value: a CR/LF in a header VALUE or the METHOD makes curl send
-    # extra headers / split the request line, a NUL makes Popen raise a raw ValueError.
-    if not isinstance(method, str) or not _METHOD.fullmatch(method):
-        _refuse("Methodenname")
-    for key, value in (headers or {}).items():
-        if not isinstance(key, str) or not _HEADER_NAME.fullmatch(key):
-            raise DatevNotSent("Anfrage nicht gesendet: ungültiger Header-Name.")
-        if not isinstance(value, str) or _BAD_VALUE.search(value):
-            _refuse("Header-Wert")
+    _validate_request(method, url, headers, urllib_mode=False)
     for p in (out_path, body_path, header_path, curl):
         if p is not None and (not isinstance(p, str) or _BAD_PATH.search(p)):
             _refuse("Dateipfad")
@@ -238,6 +277,8 @@ def with_get_retry(once, sleep=time.sleep, delay=2):
             resp = once(method, url, headers, body)
             if resp.status not in _TRANSIENT:
                 return resp
+        except _Refused:                 # (R17-3) a deterministic refusal fails the same way again: no 2 s wait
+            raise
         except (DatevError, OSError):    # urllib raises URLError/ConnectionResetError (OSError)
             pass
         sleep(delay)
