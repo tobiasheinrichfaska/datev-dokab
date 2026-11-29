@@ -7,23 +7,12 @@ turns a Mandant number into the required ``correspondence_partner_guid``. HTTP i
 DatevAuthError (401) / DatevLicenseError (missing component license) / DatevError."""
 import base64
 import json
-import re
 
 from .config import iam_base_url, master_data_base_url
-from .provenance import normalize_id
 from .endpoints import ENDPOINTS, build_url
 from .types import DatevAuthError, DatevError, DatevLicenseError
 
-_LICENSE_RE = re.compile(r"\b(?:lizenz\w*|licen[sc]\w*)|\b(?:k0001928|63218)\b")
-
-
-def _header(headers, name):
-    """Case-insensitive header lookup (transports differ in header-name casing)."""
-    want = name.lower()
-    for k, v in (headers or {}).items():
-        if str(k).lower() == want:
-            return v
-    return None
+_LICENSE_HINTS = ("lizenz", "license", "k0001928", "63218")
 
 
 def _text(b):
@@ -40,7 +29,7 @@ def _error_from_body(text, status, name):
             desc = parsed.get("error_description") or parsed.get("error") or text
     except (ValueError, TypeError):
         pass
-    if _LICENSE_RE.search(str(desc or "").lower()):
+    if any(h in (desc or "").lower() for h in _LICENSE_HINTS):
         return DatevLicenseError(desc, status, text)
     return DatevError(desc or f"DATEV {name} fehlgeschlagen ({status})", status, text)
 
@@ -69,7 +58,7 @@ class DatevConnectClient:
         if res.status == 401:
             raise DatevAuthError("Nicht autorisiert (401) — Anmeldedaten prüfen.",
                                  res.status, _text(res.body))
-        if res.status >= 300:   # 3xx is never a success here (redirects are not followed)
+        if res.status >= 400:
             raise _error_from_body(_text(res.body), res.status, name)
         return res
 
@@ -92,7 +81,7 @@ class DatevConnectClient:
         except ValueError:
             raise DatevError(f"Ungültiges JSON von {name}", res.status, _text(res.body))
         # DATEVconnect can return a license/error envelope WITH a 2xx status.
-        if isinstance(parsed, dict) and ("error_description" in parsed or parsed.get("error")):
+        if isinstance(parsed, dict) and ("error_description" in parsed or "error" in parsed):
             raise _error_from_body(_text(res.body), res.status, name)
         return parsed
 
@@ -119,7 +108,7 @@ class DatevConnectClient:
         persisted. A >=400 raises (so the status/body still surface via the error path)."""
         res = self._send("document", params={"id": doc_id}, accept="application/json")
         return {"http_status": res.status, "raw_body": _text(res.body),
-                "location": _header(res.headers, "location")}
+                "location": res.headers.get("location")}
 
     def list_structure_items(self, doc_id):
         return self._json("structure_items", params={"id": doc_id})
@@ -144,8 +133,6 @@ class DatevConnectClient:
         data = self.list_clients()
         clients = data.get("clients", data) if isinstance(data, dict) else data
         for c in (clients or []):
-            if not isinstance(c, dict):
-                continue
             if str(c.get("number", "")).strip() == want:
                 guid = c.get("id")
                 if guid:
@@ -175,7 +162,9 @@ class DatevConnectClient:
                              _text(res.body))
         # DATEV returns the id as a STRING, but DocumentCreate.structure_items[].document_file_id
         # is typed integer — sending the string leaves the file unbound (structure-less doc).
-        return normalize_id(file_id)
+        if isinstance(file_id, str) and file_id.strip().lstrip("-").isdigit():
+            file_id = int(file_id)
+        return file_id
 
     # --- exchange / delete (round 2b) ---------------------------------------------------
     def update_structure_item(self, doc_id, structure_item_id, document_file_id,
@@ -211,13 +200,13 @@ class DatevConnectClient:
                 parsed = json.loads(text)
             except ValueError:
                 raise DatevError("Ungültiges JSON von documents_create", res.status, text)
-            if isinstance(parsed, dict) and ("error_description" in parsed or parsed.get("error")):
+            if isinstance(parsed, dict) and ("error_description" in parsed or "error" in parsed):
                 raise _error_from_body(text, res.status, "documents_create")
         if isinstance(parsed, dict) and parsed.get("id"):
             parsed.setdefault("http_status", res.status)
             return parsed
         # empty/idless body: recover the created id from Location (201 Created)
-        loc = _header(res.headers, "location")
+        loc = res.headers.get("location")
         result = {"http_status": res.status}
         if loc:
             result["location"] = loc

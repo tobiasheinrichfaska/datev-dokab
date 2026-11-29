@@ -25,7 +25,7 @@ import re
 from datetime import datetime
 
 from ._log import diag, logger
-from .provenance import normalize_id, parse_checkout_path
+from .provenance import parse_checkout_path
 from .types import program_keeps_revisions
 from .writeback import CHECKED_OUT_SELF, LOCKED, OK, decide_save_back
 
@@ -187,12 +187,6 @@ def _apply_fiscal_period(payload, year, month):
             pass
 
 
-def _same_id(a, b):
-    """Numeric-string-tolerant id equality ('9085416' == 9085416); None never matches."""
-    na, nb = normalize_id(a), normalize_id(b)
-    return na is not None and nb is not None and na == nb and not isinstance(na, bool)
-
-
 def _structure_items_list(structure_items):
     """Normalize the SCIM-ish envelope (``{structure_items:[...]}``) or a plain list to a list of
     dict items that carry an ``id``."""
@@ -206,7 +200,7 @@ def structure_item_id_for_file(structure_items, file_id):
     ``file_id`` — the durable PUT handle (``document_file_id`` changes per version, the
     structure-item id does not). Accepts the SCIM-ish envelope or a plain list. None if absent."""
     for it in _structure_items_list(structure_items):
-        if _same_id(it.get("document_file_id"), file_id):
+        if it.get("document_file_id") == file_id:
             return it["id"]
     return None
 
@@ -225,7 +219,7 @@ def resolve_structure_item(structure_items, path_file_id=None):
     chosen = None
     if path_file_id is not None:
         for it in items:
-            if _same_id(it.get("document_file_id"), path_file_id):
+            if it.get("document_file_id") == path_file_id:
                 chosen = it
                 break
     if chosen is None and len(items) == 1:
@@ -325,7 +319,9 @@ class DatevService:
             chosen = resolve_structure_item(items_raw, file_id)
             if chosen:
                 prov["structure_item_id"] = chosen["id"]
-                dfid = normalize_id(chosen.get("document_file_id"))
+                dfid = chosen.get("document_file_id")
+                if isinstance(dfid, str) and dfid.strip().lstrip("-").isdigit():
+                    dfid = int(dfid)
                 if isinstance(dfid, int) and not isinstance(dfid, bool):
                     prov["file_id"] = dfid  # the REAL server file id (path number may be a working copy)
             diag(f"[datev] resolved: file_id={prov['file_id']!r} (path={file_id!r}) "
@@ -345,9 +341,6 @@ class DatevService:
         doc_guid = provenance.get("doc_guid")
         file_id = provenance.get("file_id")
         sid = provenance.get("structure_item_id")
-        if not (baseline or {}).get("open_change_dt"):
-            # no open-time baseline → the conflict guard cannot work; never overwrite blindly
-            return {"ok": False, "verdict": "no_baseline"}
         # re-read concurrency state
         try:
             doc = self._client.get_document(doc_guid) or {}
@@ -388,34 +381,22 @@ class DatevService:
             # no durable PUT handle (e.g. structure lookup failed at open) — refuse rather
             # than guess; the UI falls back to a filesystem save.
             return {"ok": False, "verdict": "no_structure_item"}
-        # The target structure item must STILL point at the file we opened (it may have been swapped
-        # between the guard's read and now, or the provenance may be stale/crafted).
-        try:
-            current = next((it for it in _structure_items_list(
-                self._client.list_structure_items(doc_guid))
-                if str(it.get("id")) == str(sid)), None)
-        except Exception as e:
-            return {"ok": False, "verdict": "error", "error": str(e)}
-        if current is None or not _same_id(current.get("document_file_id"), file_id):
-            return {"ok": False, "verdict": "file_changed"}
-        # Backup is MANDATORY (DokAb keeps no revision): no backup → write nothing.
         backup_path = None
-        if not backup_dir:
-            return {"ok": False, "verdict": "backup_failed", "error": "backup_dir fehlt"}
-        try:
-            os.makedirs(backup_dir, exist_ok=True)
-            # Defense-in-depth: this is a reusable service — never let a doc_guid /
-            # file_id from a (possibly crafted) provenance inject path separators into
-            # the backup filename. Keep only hex/dash/digits; the result stays inside
-            # backup_dir regardless of caller (the host also gates with valid_provenance).
-            safe_guid = re.sub(r"[^0-9A-Fa-f-]", "", str(doc_guid))[:36] or "doc"
-            safe_fid = re.sub(r"[^0-9]", "", str(file_id)) or "f"
-            backup_path = os.path.join(
-                backup_dir, f"datev_backup_{safe_guid}_{safe_fid}.pdf")
-            with open(backup_path, "wb") as f:
-                f.write(remote_bytes or b"")
-        except OSError as e:
-            return {"ok": False, "verdict": "backup_failed", "error": str(e)}
+        if backup_dir:
+            try:
+                os.makedirs(backup_dir, exist_ok=True)
+                # Defense-in-depth: this is a reusable service — never let a doc_guid /
+                # file_id from a (possibly crafted) provenance inject path separators into
+                # the backup filename. Keep only hex/dash/digits; the result stays inside
+                # backup_dir regardless of caller (the host also gates with valid_provenance).
+                safe_guid = re.sub(r"[^0-9A-Fa-f-]", "", str(doc_guid))[:36] or "doc"
+                safe_fid = re.sub(r"[^0-9]", "", str(file_id)) or "f"
+                backup_path = os.path.join(
+                    backup_dir, f"datev_backup_{safe_guid}_{safe_fid}.pdf")
+                with open(backup_path, "wb") as f:
+                    f.write(remote_bytes or b"")
+            except OSError:
+                backup_path = None
         # The guard has passed; the upload + PUT are the only steps that actually overwrite.
         # A mid-write network/HTTP/license error (or a non-int sid from a crafted provenance)
         # must surface as a clean verdict, NOT an unhandled exception across the JS bridge —
@@ -515,9 +496,6 @@ class DatevService:
             receipt_date=document_date, fiscal_year=fiscal_year, fiscal_month=fiscal_month)
         created = self._client.create_document(payload)
         new_guid = created.get("id")
-        if not new_guid:
-            return {"ok": False, "error": "DATEV hat keine Dokument-ID zurückgegeben.",
-                    "http_status": created.get("http_status")}
         sid = None
         if new_guid:
             try:

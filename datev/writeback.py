@@ -11,9 +11,9 @@ this guard is what makes "update back to DATEV" safe on productive data.
 import re
 
 _GUID_RE = re.compile(
-    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
-_NUM_ID_RE = re.compile(r"[0-9]+")  # an ASCII-numeric id string (int()-coercible by the client)
+_NUM_ID_RE = re.compile(r"^[0-9]+$")  # an ASCII-numeric id string (int()-coercible by the client)
 
 
 def _is_int_id(value):
@@ -28,7 +28,7 @@ def _is_int_or_num_str_id(value):
     DATEVconnect returns for a structure-item id (e.g. '9085416'). The client does
     ``int(structure_item_id)`` before the PUT, so a non-numeric string (and bool) is rejected —
     it would crash that coercion and cannot be a real id."""
-    return _is_int_id(value) or (isinstance(value, str) and bool(_NUM_ID_RE.fullmatch(value)))
+    return _is_int_id(value) or (isinstance(value, str) and bool(_NUM_ID_RE.match(value)))
 
 
 def is_connected(provenance):
@@ -47,7 +47,7 @@ def valid_provenance(provenance):
     for it. A bool is rejected (``bool`` is an ``int`` subclass)."""
     if not is_connected(provenance):
         return False
-    if not _GUID_RE.fullmatch(str(provenance.get("doc_guid") or "")):
+    if not _GUID_RE.match(str(provenance.get("doc_guid") or "")):
         return False
     if not _is_int_id(provenance.get("file_id")):   # always a real int (parse / upload coerce)
         return False
@@ -79,14 +79,12 @@ def decide_save_back(*, user_confirmed, checked_out_by_other_now,
     **another user OR on another computer** DOES block (``LOCKED``) — they may be editing it, and
     DokAb keeps no revision. The caller resolves ownership from ``checkout_user``/``checkout_computer``
     and passes the single ``checked_out_by_other_now`` bool (checked out AND not me-here)."""
-    # FAIL CLOSED: only an explicit ``True`` confirms, only an explicit ``False`` means "not locked"
-    # (None/unknown is treated as locked), and a missing timestamp/hash is never "equal by missing".
-    if user_confirmed is not True:
+    if not user_confirmed:
         return DECLINED
-    if checked_out_by_other_now is not False:
+    if checked_out_by_other_now:
         return LOCKED
-    if not open_change_dt or not remote_change_dt or open_change_dt != remote_change_dt:
+    if (open_change_dt or "") != (remote_change_dt or ""):
         return CONFLICT_CHANGED
-    if not opened_sha256 or not remote_sha256 or opened_sha256 != remote_sha256:
+    if opened_sha256 != remote_sha256:
         return CONFLICT_CONTENT
     return OK

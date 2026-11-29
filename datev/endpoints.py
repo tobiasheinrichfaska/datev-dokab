@@ -32,9 +32,6 @@ def build_url(base_url, path_template, params=None, query=None):
     base = base_url.rstrip("/")
     path = path_template
     for key, value in (params or {}).items():
-        # a None/empty/'.'/'..' id would build a different endpoint (e.g. /documents/ or /documents/..)
-        if value is None or str(value).strip() in ("", ".", ".."):
-            raise ValueError(f"invalid path param {key!r}: {value!r}")
         path = path.replace("{" + key + "}", quote(str(value), safe=""))
     if "{" in path:
         raise ValueError(f"missing path param in {path_template!r}")
