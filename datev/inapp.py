@@ -426,8 +426,8 @@ class DatevService:
             baseline["open_change_dt"] = doc.get("change_date_time")
             baseline["was_checked_out_at_open"] = bool(doc.get("checked_out"))
             prov["correspondence_partner_guid"] = doc.get("correspondence_partner_guid")
-        except Exception:
-            pass
+        except Exception as e:
+            diag(f"[datev] capture_provenance: get_document failed - no baseline: {type(e).__name__}")
         # Resolve the structure item (PUT handle) AND the real server document_file_id from the
         # server — the path number is not reliably a document_file_id (DokOrg CheckOut working-copy
         # id), so writing back with it 404s. The doc_guid is the reliable key.
@@ -472,7 +472,10 @@ class DatevService:
         sid = provenance.get("structure_item_id")
         # re-read concurrency state
         try:
-            doc = self._client.get_document(doc_guid) or {}
+            doc = self._client.get_document(doc_guid)
+            if not isinstance(doc, dict) or not doc:
+                return {"ok": False, "verdict": "error",
+                        "error": "Ungültige Dokument-Antwort des DATEV-Servers."}
             remote_change_dt = doc.get("change_date_time")
             checked_out_now = bool(doc.get("checked_out"))
         except Exception as e:
@@ -520,6 +523,14 @@ class DatevService:
             # no durable PUT handle (e.g. structure lookup failed at open) — refuse rather
             # than guess; the UI falls back to a filesystem save.
             return {"ok": False, "verdict": "no_structure_item"}
+        # The structure item must STILL point at the file we opened (someone may have replaced it).
+        try:
+            items = _structure_items_list(self._client.list_structure_items(doc_guid))
+        except Exception as e:
+            return {"ok": False, "verdict": "error", "error": str(e)}
+        item = next((it for it in items if _same_id(it.get("id"), sid)), None)
+        if item is None or not _same_id(item.get("document_file_id"), file_id):
+            return {"ok": False, "verdict": "file_changed"}
         backup_path = None
         if backup_dir:
             try:

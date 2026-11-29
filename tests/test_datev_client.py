@@ -119,11 +119,11 @@ def test_4xx_error_envelope_maps_description():
 # --- write: create only (round 2a) -----------------------------------------
 def test_resolve_client_guid_finds_by_number():
     # master-data returns an envelope {clients: [...]}; match on number → GUID.
-    body = {"clients": [{"id": "g-1", "number": 10000, "name": "Muster GmbH"},
-                        {"id": "g-2", "number": 10001, "name": "Beispiel AG"}]}
+    body = {"clients": [{"id": "0c0c0c0c-0000-4000-8000-0000000000a1", "number": 10000, "name": "Muster GmbH"},
+                        {"id": "0c0c0c0c-0000-4000-8000-0000000000a2", "number": 10001, "name": "Beispiel AG"}]}
     cli, fake = _client(lambda *a: _resp(obj=body))
     res = cli.resolve_client_guid(10001)
-    assert res["guid"] == "g-2" and res["name"] == "Beispiel AG"
+    assert res["guid"] == "0c0c0c0c-0000-4000-8000-0000000000a2" and res["name"] == "Beispiel AG"
     # the lookup goes to the master-data base, not the DMS base
     assert fake.calls[0]["url"] == "https://localhost:58452/datev/api/master-data/v1/clients"
 

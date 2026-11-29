@@ -17,6 +17,13 @@ from .writeback import _GUID_RE
 
 _LICENSE_STRONG = re.compile(r"\bk0001928\b|\bno licen[sc]e found\b", re.IGNORECASE)
 _LICENSE_RE = re.compile(r"\b(?:lizenz\w*|licen[sc]e\w*|k0001928|63218)\b", re.IGNORECASE)
+# 4xx other than 400/401/402/403 (404 "File 63218 not found", 409, 422 ...) is an ordinary refusal:
+# only the recorded DATEV phrase / component id / "product 63218" counts there, never a loose word.
+_LICENSE_MID = re.compile(r"\bk0001928\b|\bno licen[sc]e found\b|\bproduct 63218\b", re.IGNORECASE)
+_LICENSE_LOOSE_STATUS = (400, 401, 402, 403)
+
+
+_ENVELOPE_PROBE_MAX = 4096
 
 
 def _text(b):
@@ -74,7 +81,10 @@ def _error_from_body(text, status, name):
     # unknown" (maybe_created / maybe_written) and counts as a licence refusal ONLY for the recorded
     # DATEV phrase ("No License found for component K0001928 ..."), never for an incidental word/id.
     strong_only = isinstance(status, int) and status >= 500
-    licensed = bool((_LICENSE_STRONG if strong_only else _LICENSE_RE).search(desc or ""))
+    ordinary_4xx = (isinstance(status, int) and 400 <= status < 500
+                    and status not in _LICENSE_LOOSE_STATUS)
+    pattern = _LICENSE_STRONG if strong_only else (_LICENSE_MID if ordinary_4xx else _LICENSE_RE)
+    licensed = bool(pattern.search(desc or ""))
     if len(desc) > _MAX_ERROR_TEXT:    # a 200 KB error page must not travel into UI/host messages
         desc = desc[:_MAX_ERROR_TEXT] + "…"
     if licensed:
@@ -141,13 +151,14 @@ class DatevConnectClient:
         return self._check(res, name)
 
     def _as_json(self, res, name):
+        text = _text(res.body).lstrip("\ufeff").strip()    # BOM / whitespace-only body == empty
         try:
-            parsed = json.loads(_text(res.body) or "null")
+            parsed = json.loads(text or "null")
         except (ValueError, RecursionError):
             raise DatevError(f"Ungültiges JSON von {name}", res.status, _text(res.body))
         # DATEVconnect can return a license/error envelope WITH a 2xx status.
         if _is_error_envelope(parsed):
-            raise _error_from_body(_text(res.body), res.status, name)
+            raise _error_from_body(text, res.status, name)
         return parsed
 
     def _json(self, name, **kw):
@@ -182,7 +193,14 @@ class DatevConnectClient:
         """The raw bytes of a document file (binary; octet-stream)."""
         res = self._send("document_file", params={"file_id": file_id},
                          accept="application/octet-stream")
-        return res.body
+        body = res.body
+        # A licence/error envelope can arrive with a 2xx. Only a SMALL body that starts with "{" is
+        # inspected, so a real (large / %PDF) file is never parsed or affected.
+        if isinstance(body, (bytes, bytearray)) and len(body) <= _ENVELOPE_PROBE_MAX:
+            head = bytes(body).lstrip(b"\xef\xbb\xbf").lstrip()
+            if head.startswith(b"{"):
+                self._check_envelope(res, "document_file")
+        return body
 
     # --- master-data (round 2a): Mandant number -> correspondence_partner_guid ----------
     def list_clients(self):
@@ -194,6 +212,8 @@ class DatevConnectClient:
     def resolve_client_guid(self, number):
         """The GUID (``Client.id``) for a Mandant number — the required
         ``correspondence_partner_guid`` for a document create. Raises if not found."""
+        if isinstance(number, bool) or not isinstance(number, (str, int)) or not str(number).strip():
+            raise DatevError("Ungültige Mandantennummer.")
         want = str(number).strip()
         data = self.list_clients()
         clients = data.get("clients", data) if isinstance(data, dict) else data
@@ -202,9 +222,12 @@ class DatevConnectClient:
         for c in clients:
             if not isinstance(c, dict):     # a malformed row is skipped, never an AttributeError
                 continue
-            if str(c.get("number", "")).strip() == want:
+            cn = c.get("number")
+            if isinstance(cn, bool) or not isinstance(cn, (str, int)):
+                continue
+            if str(cn).strip() == want:
                 guid = c.get("id")
-                if guid:
+                if isinstance(guid, str) and _GUID_RE.fullmatch(guid):
                     return {"guid": guid, "name": c.get("name"), "number": c.get("number")}
         raise DatevError(f"Mandant {want} nicht gefunden (Client-Stammdaten).")
 

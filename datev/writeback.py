@@ -81,11 +81,13 @@ def decide_save_back(*, user_confirmed, checked_out_by_other_now,
     **another user OR on another computer** DOES block (``LOCKED``) — they may be editing it, and
     DokAb keeps no revision. The caller resolves ownership from ``checkout_user``/``checkout_computer``
     and passes the single ``checked_out_by_other_now`` bool (checked out AND not me-here)."""
-    if not user_confirmed:
+    if user_confirmed is not True:          # fail closed: only a real True confirms
         return DECLINED
-    if checked_out_by_other_now:
+    if checked_out_by_other_now is not False:   # anything but a real False (None, 0, "") is unknown
         return LOCKED
-    if (open_change_dt or "") != (remote_change_dt or ""):
+    if not open_change_dt or not remote_change_dt:   # missing baseline / remote stamp = no baseline
+        return CONFLICT_CHANGED
+    if open_change_dt != remote_change_dt:
         return CONFLICT_CHANGED
     if opened_sha256 != remote_sha256:
         return CONFLICT_CONTENT

@@ -69,8 +69,8 @@ def test_each_license_hint_maps_to_license_error(hint):
 @pytest.mark.parametrize("wanted,row_number", [(" 10001 ", "10001"), ("10001", " 10001 "),
                                                (10001, "10001\n")])
 def test_resolve_client_guid_ignores_surrounding_whitespace(wanted, row_number):
-    c, _ = _client(obj=[{"id": "g-1", "number": row_number, "name": "A"}])
-    assert c.resolve_client_guid(wanted)["guid"] == "g-1"
+    c, _ = _client(obj=[{"id": "0c0c0c0c-0000-4000-8000-0000000000a1", "number": row_number, "name": "A"}])
+    assert c.resolve_client_guid(wanted)["guid"] == "0c0c0c0c-0000-4000-8000-0000000000a1"
 
 
 # --- #20 a created id must be a whole GUID (security relevant: no "<GUID>junk") ------------------------
@@ -202,8 +202,9 @@ def test_checkout_label_cases():
 # --- #112 a missing change timestamp equals an empty one ---------------------------------------------------------------
 def test_missing_and_empty_change_timestamp_are_equal():
     kw = dict(user_confirmed=True, checked_out_by_other_now=False, opened_sha256="h", remote_sha256="h")
-    assert decide_save_back(open_change_dt=None, remote_change_dt="", **kw) == OK
-    assert decide_save_back(open_change_dt="", remote_change_dt=None, **kw) == OK
+    # r18 I3: a missing/empty stamp is "no baseline" -> never OK (was: equal)
+    assert decide_save_back(open_change_dt=None, remote_change_dt="", **kw) != OK
+    assert decide_save_back(open_change_dt="", remote_change_dt=None, **kw) != OK
     assert decide_save_back(open_change_dt=None, remote_change_dt="x", **kw) != OK
 
 
