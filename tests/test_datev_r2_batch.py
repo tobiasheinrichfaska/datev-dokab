@@ -105,6 +105,16 @@ def test_deeply_nested_json_is_a_datev_error():
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell")
 
 
+@pytest.fixture(autouse=True)
+def _private_tempdir(tmp_path, monkeypatch):
+    """R10-2: the leftover checks must only see THIS test's temp files, never those of another
+    process sharing the system temp dir (parallel CI / pytest-xdist)."""
+    d = tmp_path / "systmp"
+    d.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(d))
+    return d
+
+
 @posix_only
 def test_curl_is_killed_on_keyboard_interrupt(tmp_path, monkeypatch):
     pidfile = tmp_path / "pid"

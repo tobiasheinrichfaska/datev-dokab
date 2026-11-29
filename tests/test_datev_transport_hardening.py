@@ -30,6 +30,16 @@ def _fake_curl(tmp_path):
     return str(p)
 
 
+@pytest.fixture(autouse=True)
+def _private_tempdir(tmp_path, monkeypatch):
+    """R10-2: the leftover checks must only see THIS test's temp files, never those of another
+    process sharing the system temp dir (parallel CI / pytest-xdist)."""
+    d = tmp_path / "systmp"
+    d.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(d))
+    return d
+
+
 def _leftovers():
     return set(glob.glob(os.path.join(tempfile.gettempdir(), "datevprobe_*")))
 
