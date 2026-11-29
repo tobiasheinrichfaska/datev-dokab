@@ -3,8 +3,7 @@
 """DATEVconnect Dokumentenablage (DMS v2) connector (package ``datev-dokab``).
 
 A small, UI-free, injected-transport client + orchestration (``DatevService``) to read /
-create / write back documents in the local DATEVconnect API. ``DatevService`` (also at
-``datev.inapp.DatevService``) is the exported orchestration entry point. The package is headless, has no
+create / write back documents in the local DATEVconnect API. The package is headless, has no
 UI and no dependencies beyond the standard library (Windows + ``curl.exe`` for the SSO
 transport).
 
@@ -20,7 +19,6 @@ from .types import (
     program_keeps_revisions,
 )
 from .client import DatevConnectClient
-from .inapp import DatevService
 
 __all__ = [
     "DatevConfig",
@@ -29,5 +27,4 @@ __all__ = [
     "DatevLicenseError",
     "program_keeps_revisions",
     "DatevConnectClient",
-    "DatevService",
 ]

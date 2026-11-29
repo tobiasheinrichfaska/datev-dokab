@@ -14,7 +14,6 @@ import subprocess
 import tempfile
 import urllib.error
 import urllib.request
-from urllib.parse import urlparse
 
 from .types import DatevError, HttpResponse
 
@@ -23,31 +22,20 @@ from .types import DatevError, HttpResponse
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """Refuse every redirect: urllib would otherwise forward the Authorization header to the
-    redirect target (possibly another host). The 3xx is returned to the caller as a response."""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
 def make_urllib_transport(allow_self_signed=False, timeout=30):
     ctx = ssl.create_default_context()
     if allow_self_signed:
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
-    opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx), _NoRedirect())
 
     def transport(method, url, headers, body=None):
-        if urlparse(url or "").scheme.lower() != "https":
-            raise DatevError("Nur https-URLs sind erlaubt.")
         req = urllib.request.Request(url, data=body, method=method, headers=headers or {})
         try:
-            with opener.open(req, timeout=timeout) as resp:
+            with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
                 return HttpResponse(resp.status, dict(resp.headers.items()), resp.read())
         except urllib.error.HTTPError as e:
-            # A 4xx/5xx (and an unfollowed 3xx) is a normal response we want to inspect
-            # (license envelope, 401, ...), not an exception.
+            # A 4xx/5xx is a normal response we want to inspect (license envelope, 401, …),
+            # not an exception — hand the body back to the client for error mapping.
             body_bytes = e.read() if hasattr(e, "read") else b""
             headers_out = dict(e.headers.items()) if e.headers else {}
             return HttpResponse(e.code, headers_out, body_bytes or b"")
@@ -92,13 +80,11 @@ def build_curl_args(method, url, headers, allow_self_signed, out_path, body_path
     if curl is None:
         curl = system32_exe("curl.exe")  # absolute path, never the CWD search (L9)
     # --proto/--proto-redir: https only, even if a URL or redirect says otherwise (review H-2).
-    # -q must be the FIRST arg: it makes curl ignore any .curlrc (planted config).
-    args = [curl, "-q", "-sS", "--proto", "=https", "--proto-redir", "=https",
+    args = [curl, "-sS", "--proto", "=https", "--proto-redir", "=https",
             "--http1.1", "--negotiate", "-u", ":",
-            "--connect-timeout", "15", "--max-time", "30"]
-    if str(method).upper() in ("GET", "HEAD"):   # retry only idempotent reads, never writes
-        args += ["--retry", "1", "--retry-connrefused", "--retry-delay", "2"]
-    args += ["--compressed", "-X", method, "-w", "%{http_code}", "-o", out_path]
+            "--connect-timeout", "15", "--max-time", "30",
+            "--retry", "1", "--retry-connrefused", "--retry-delay", "2",
+            "--compressed", "-X", method, "-w", "%{http_code}", "-o", out_path]
     if header_path is not None:
         args += ["-D", header_path]     # dump response headers (Location carries a created id)
     if allow_self_signed:
@@ -111,34 +97,30 @@ def build_curl_args(method, url, headers, allow_self_signed, out_path, body_path
         # Disable Expect:100-continue — DATEVconnect may not answer it, which stalls the POST
         # until curl's internal 1s fallback (and on some stacks longer); send the body straight.
         args += ["-H", "Expect:", "--data-binary", "@" + body_path]
-    args += ["--", url]
+    args.append(url)
     return args
 
 
-def make_curl_sso_transport(allow_self_signed=False, timeout=40, curl=None, popen=None):
+def make_curl_sso_transport(allow_self_signed=False, timeout=40, curl=None):
     # Every curl stream goes to a FILE (status via -w, body via -o, headers via -D, stderr too),
     # so we never read through OS pipes. That matters on timeout: subprocess.run(capture_output)
     # re-drains its pipes after killing curl and can block forever if a handle survives; with
     # files there is nothing to drain, so a hung call is killed and surfaced cleanly. timeout (40)
     # > curl's --max-time (30) so curl normally self-reports first; this is the hard backstop.
-    # All temp files live in one private TemporaryDirectory, removed on every exit path.
-    # ``popen`` is an injection seam for tests (default subprocess.Popen).
     def transport(method, url, headers, body=None):
-        run = popen or subprocess.Popen
-        with tempfile.TemporaryDirectory(prefix="datevprobe_") as tmp:
-            paths = {k: os.path.join(tmp, k) for k in ("out", "hdr", "status", "err")}
-            for pth in paths.values():
-                open(pth, "wb").close()
-            body_path = None
-            if body is not None:                   # write the body to a re-readable file
-                body_path = os.path.join(tmp, "body")
-                with open(body_path, "wb") as bf:
-                    bf.write(body)
+        paths = {k: tempfile.mkstemp(prefix=f"datevprobe_{k}_")[1] for k in
+                 ("out", "hdr", "status", "err")}
+        body_path = None
+        if body is not None:                       # write the body to a re-readable file
+            bfd, body_path = tempfile.mkstemp(prefix="datevprobe_body_")
+            with os.fdopen(bfd, "wb") as bf:
+                bf.write(body)
+        try:
             args = build_curl_args(method, url, headers, allow_self_signed, paths["out"],
                                    body_path, paths["hdr"], curl)
             with open(paths["status"], "wb") as sf, open(paths["err"], "wb") as ef:
-                proc = run(args, stdin=subprocess.DEVNULL, stdout=sf, stderr=ef,
-                           creationflags=_NO_WINDOW)
+                proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=sf, stderr=ef,
+                                        creationflags=_NO_WINDOW)
                 try:
                     proc.wait(timeout=timeout)
                 except subprocess.TimeoutExpired:
@@ -158,5 +140,12 @@ def make_curl_sso_transport(allow_self_signed=False, timeout=40, curl=None, pope
                     err = f.read().decode("utf-8", "replace").strip()
                 raise DatevError(f"SSO/curl fehlgeschlagen: {err or 'kein Statuscode (curl.exe vorhanden?)'}")
             return HttpResponse(status, resp_headers, data)
+        finally:
+            for p in list(paths.values()) + [body_path]:
+                if p:
+                    try:
+                        os.remove(p)
+                    except OSError:
+                        pass
 
     return transport

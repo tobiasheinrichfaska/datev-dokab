@@ -26,30 +26,16 @@ pip install -e .[dev] && pytest   # development
 
 ## Configuration
 
-`datev.config.json` (`base_url`, `verify_tls`) is read **only next to
+`datev.config.json` (`base_url`, `auth`, `user`, `password`, `verify_tls`) is read **only next to
 the executable** when frozen, or from the folder named by the environment variable
 `DATEV_CONFIG_DIR` (source/dev runs), otherwise from the folder containing the `datev` package.
 It is **never** read from the current working directory.
 The built-in default host `your-datev-server:58452` is a placeholder; set the real host in the config.
-The file is read as UTF-8 (a BOM is tolerated); an unreadable file or a top level that is not a JSON
-object is ignored (empty config, warning logged). Authentication on the live path is Windows SSO
-(Negotiate) only: no user/password/`auth` setting is read there and Basic auth is not wired in.
-`base_url` must be plain https with a host of `[A-Za-z0-9.-]` and a numeric port, no whitespace or
-control characters; otherwise the placeholder default is used. Only host and port are taken; the DMS
-path is pinned.
-
-The orchestration entry point is `datev.DatevService` (import path `datev.inapp.DatevService`).
 
 ## Security notes
 
 - The DATEV host must be **https only**, without credentials in the URL; other schemes are rejected
   and fall back to the placeholder. curl runs with `--proto =https --proto-redir =https`.
-- TLS verification: only a real JSON boolean `verify_tls` is honoured (`false` disables verification).
-  If absent, verification is **off for loopback hosts and the placeholder host** `your-datev-server`
-  (self-signed on-prem cert) and **on for every other host**.
-- curl is run with `-q` (no `.curlrc`), `--` before the URL, and `--retry` only for GET/HEAD. Temp files
-  live in a private temp directory that is removed after every call. The urllib transport requires
-  https and never follows redirects.
 - The config is never taken from the CWD (a planted file next to a received document could redirect
   SSO traffic to an attacker host).
 - `curl.exe`/`whoami.exe` are invoked by absolute System32 path.

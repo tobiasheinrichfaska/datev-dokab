@@ -8,9 +8,6 @@ create/exchange against the live server can never touch real client content."""
 def make_test_pdf(text="DATEV-Probe Testdokument – bitte löschen"):
     """A minimal valid single-page PDF showing ``text`` (Helvetica, WinAnsi so German umlauts
     and the en-dash render). Returned as bytes, ready to POST to ``/document-files``."""
-    if not isinstance(text, str):
-        raise TypeError("text must be str")
-    text = text.replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
     safe = text.replace("\\", r"\\").replace("(", r"\(").replace(")", r"\)")
     # cp1252 == WinAnsiEncoding; covers ä/ö/ü/ß and – (anything outside it → '?').
     stream = ("BT /F1 14 Tf 72 720 Td (" + safe + ") Tj ET").encode("cp1252", "replace")
