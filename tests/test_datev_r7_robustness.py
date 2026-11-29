@@ -2,6 +2,8 @@
 # SPDX-FileCopyrightText: Copyright (C) 2026 Tobias Heinrich
 """Audit round 7 (R7-2, R7-5, R7-6a): a hostile/odd shape never escapes as a raw TypeError, the urllib
 transport's OSError is retried for GET/HEAD only, and a bad ``backup_dir`` is verdict ``backup_failed``."""
+import os
+
 import pytest
 
 from datev.inapp import DatevService, pick_connection_user
@@ -111,8 +113,10 @@ def test_a_write_is_never_replayed_after_an_oserror(method):
 
 # --- R7-6a: a bad backup_dir is a verdict, not an exception ---
 @pytest.mark.parametrize("bad", ["a\x00b", 5, b"bytes-dir", 1.5, ["x"]])
-def test_a_bad_backup_dir_is_backup_failed_and_nothing_is_written(bad):
+def test_a_bad_backup_dir_is_backup_failed_and_nothing_is_written(bad, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)           # R10-3: a relative/odd dir must not litter the repo root
     client, prov, baseline = _connected()
     res = DatevService(client).writeback(prov, baseline, b"%PDF edited", backup_dir=bad)
     assert res["ok"] is False and res["verdict"] == "backup_failed" and res["error"]
     assert client.uploaded == [] and client.puts == []
+    assert os.listdir(tmp_path) == []     # ... and the failed backup created no directory either

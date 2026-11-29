@@ -520,7 +520,6 @@ class DatevService:
         backup_path = None
         if backup_dir:
             try:
-                os.makedirs(backup_dir, exist_ok=True)
                 # Defense-in-depth: this is a reusable service — never let a doc_guid /
                 # file_id from a (possibly crafted) provenance inject path separators into
                 # the backup filename. Keep only hex/dash/digits; the result stays inside
@@ -529,6 +528,9 @@ class DatevService:
                 safe_fid = re.sub(r"[^0-9]", "", str(file_id)) or "f"
                 backup_path = os.path.join(
                     backup_dir, f"datev_backup_{safe_guid}_{safe_fid}.pdf")
+                # (the path is built - and type-checked - BEFORE the directory is created, so a
+                # bytes/int/odd ``backup_dir`` fails without leaving a stray directory behind: R10-3)
+                os.makedirs(backup_dir, exist_ok=True)
                 _write_backup_atomic(backup_path, remote_bytes or b"")
             except (OSError, ValueError, TypeError) as e:
                 # (ValueError/TypeError: a NUL or non-str ``backup_dir`` from a buggy caller)
