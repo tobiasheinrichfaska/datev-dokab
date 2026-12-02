@@ -101,7 +101,7 @@ def test_a_short_curl_stderr_is_kept_whole(monkeypatch):
     b'{"password": "' + SECRET.encode() + b'", broken',
     b'\xff\xfe{"password": "' + SECRET.encode() + b'"',
     b"[" * 100000 + SECRET.encode(),
-])
+], ids=["broken-json", "bad-bytes", "deep-nesting"])  # short ids: a 100k-char id overflows PYTEST_CURRENT_TEST on Windows
 def test_a_broken_config_has_no_cause_or_context(tmp_path, raw):
     f = tmp_path / "datev.config.json"
     f.write_bytes(raw)
