@@ -18,6 +18,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 
 from .types import DatevError, DatevNotSent, DatevResponseTooLarge, HttpResponse, clean_text
 
@@ -61,6 +62,13 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+    # (R18-1) urllib's stock http_error_30x parses the Location header (urlparse) BEFORE it calls redirect_request, so
+    # a hostile 'Location: http://[' raised a raw ValueError. Decline up front: the 3xx comes back as a response.
+    def _decline(self, req, fp, code, msg, headers):
+        return None
+
+    http_error_301 = http_error_302 = http_error_303 = http_error_307 = http_error_308 = _decline
 
 
 def make_urllib_transport(allow_self_signed=False, timeout=30,
@@ -212,6 +220,13 @@ def _validate_request(method, url, headers, *, urllib_mode):
                        + ("http:// oder https://" if urllib_mode else "https://") + ").")
     if urllib_mode and not url.isascii():
         _refuse("Adresse")
+    try:                                   # (R18-4) an empty host ('http:///p', 'http://:80/p') or a port outside 1-65535
+        parts = urlsplit(url)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        host, port = None, None
+    if not host or (port is not None and not 1 <= port <= 65535):
+        raise _Refused("Anfrage nicht gesendet: ungültige Adresse (Host oder Port).")
     if not isinstance(method, str) or not _METHOD.fullmatch(method):
         _refuse("Methodenname")
     for key, value in (headers or {}).items():
@@ -340,6 +355,8 @@ def with_get_retry(once, sleep=time.sleep, delay=2):
     ``OSError`` from urllib). Every other method is sent exactly once
     (a POST that got a 5xx may already be committed). Deterministic, independent of curl's version."""
     def call(method, url, headers, body=None):
+        if not isinstance(method, str):  # (R18-2) before .upper(): a raw AttributeError is no DatevError
+            _refuse("Methodenname")
         if method.upper() not in ("GET", "HEAD"):
             return once(method, url, headers, body)
         try:
