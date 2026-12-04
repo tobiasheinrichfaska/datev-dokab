@@ -33,7 +33,7 @@ except the real network call is unit-testable.
 
 ```
 pip install .                     # from this directory
-pip install "datev-dokab @ git+https://github.com/tobiasheinrichfaska/datev-dokab.git@v0.1.0"
+pip install "datev-dokab @ git+https://github.com/tobiasheinrichfaska/datev-dokab.git@v0.2.0"
 pip install -e .[dev] && pytest   # development
 ```
 

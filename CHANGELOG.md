@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 (unreleased; hardening audit, PR #1 and PR #2)
+## 0.2.0 (2026-12-04; hardening audit, PR #1, PR #2 and PR #4)
 
 The `pyproject.toml` version is bumped together with the release tag.
 

@@ -67,13 +67,9 @@ Diese Punkte lassen sich nur im Host-Repo prüfen (ein Chat arbeitet an einem Re
 
 ## 4. Release
 
-- Das Tag `v0.1.0` existiert bereits auf dem Remote (Originalstand). `pyproject.toml` und README stehen
-  noch auf 0.1.0; der CHANGELOG führt `0.2.0 (unreleased)`.
-- Vorschlag: Nach den Messungen aus Abschnitt 1 und der Host-Prüfung aus Abschnitt 3: Version auf `0.2.0`
-  setzen, CHANGELOG nach Added/Changed/Fixed/Security gliedern (Rundennummern nur als Anhängsel,
-  5-Zeilen-Zusammenfassung für Host-Entwickler oben), Tag `v0.2.0` setzen.
-- Falls `user_confirmed` zur Pflicht wird: dasselbe Release (`0.2.0`) oder `0.3.0`, aber im CHANGELOG
-  unter „Changed (breaking)" nennen.
+- `v0.2.0` ist getaggt (2026-12-04, Freigabe des Eigentümers). Die Messungen aus Abschnitt 1 und die
+  Host-Prüfung aus Abschnitt 3 sind weiterhin offen.
+- Falls `user_confirmed` zur Pflicht wird: nächste Minor-Version, im CHANGELOG unter „Changed (breaking)“ nennen.
 
 ## 5. Bewusst offen gelassen (kein Fehler, nur Entscheidung)
 
