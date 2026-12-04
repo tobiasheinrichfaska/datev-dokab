@@ -180,7 +180,8 @@ The built-in default host `your-datev-server:58452` is a placeholder; set the re
   and latin-1 header values, which is all `http.client` can encode), so an invalid request is `DatevNotSent`
   and never `DatevMaybeCreated`. The in-app path always uses curl.
 - **Proxy environment variables are inherited, by design.** `curl.exe` honours `HTTPS_PROXY` / `https_proxy`
-  (also `ALL_PROXY` / `all_proxy`, and `NO_PROXY`) from the environment of the process, and `urllib` honours the same variables. A terminal
+  (also `ALL_PROXY` / `all_proxy`, and `NO_PROXY`) from the environment of the process; `urllib` honours `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY`
+  but does not read `ALL_PROXY` (curl only). A terminal
   server may require a proxy, so the transports do not pass `--noproxy '*'`. A proxy therefore sees the
   target host and, with `-k` / `verify_tls: false`, can man-in-the-middle the TLS session: keep these
   variables unset (or `NO_PROXY` including the DATEV host) unless a proxy is really intended. curl is started

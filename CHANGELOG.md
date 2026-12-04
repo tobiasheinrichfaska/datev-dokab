@@ -4,6 +4,14 @@
 
 The `pyproject.toml` version is bumped together with the release tag.
 
+### Round 24
+- Cleanup: `datev/transport.py` held a second, identical copy of its helper block (plus a corrupt first `make_curl_sso_transport` carrying urllib code); the dead first set is removed (the last definitions were the effective ones, behaviour unchanged).
+- R18-1: `_NoRedirect` declines 301/302/303/307/308 itself, so a hostile `Location: http://[` is returned as a 3xx response instead of a raw `ValueError` (GET and POST).
+- R18-2: `with_get_retry` refuses a non-string method as `_Refused` before `.upper()`.
+- R18-3: README: urllib does not read `ALL_PROXY` (curl only).
+- R18-4: `_validate_request` checks host and port (1-65535); `http:///p` and `http://:80/p` are `DatevNotSent` ("ungültige Adresse").
+- Tests: `tests/test_datev_r24.py` (also pins `_url_hint` for `https://u:p@good.Sup3r$ecret` and `resolve_client_guid('')`).
+
 ### Round 23
 - `DatevService.writeback(..., lock_timeout=None)`: `None` keeps blocking (unchanged), a number waits at most that many seconds for the per-document lock and returns the new non-ok verdict `busy` (`verdicts.BUSY`, `datev.VERDICT_BUSY`, in `ALL_VERDICTS`) without touching the server; an invalid value (bool, negative, nan, non-number) is `error` before any server call. The lock key is normalised (stripped, braces removed, lower-cased). Documented: calls block and cannot be cancelled (use a worker thread), the lock is not re-entrant.
 - Atomic backup: `os.replace` is retried on `PermissionError` (5 attempts, sleeps 0.05 / 0.1 / 0.2 / 0.4 s) before `backup_failed`; other errors are not retried.
